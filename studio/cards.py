@@ -65,17 +65,24 @@ from typing import Any
 from . import cards_admet, cards_candidates, cards_gaps, cards_viz
 
 KINDS = ("molecule", "admet", "docking", "structure", "screening", "pipeline", "job", "catalogue", "table", "text")
-BLOCK_TYPES = ("facts", "table", "molecule2d", "molecule3d", "chart_image", "status", "gates", "radar",
-               "converge", "gallery", "contributed",
+BLOCK_TYPES = ("headline", "facts", "table", "molecule2d", "molecule3d", "chart_image", "status", "gates",
+               "radar", "converge", "gallery", "contributed",
                "series", "text", "links", "absent")
 
 MAX_TABLE_ROWS = 200
 MAX_SERIES_POINTS = 2000
-MAX_FACTS = 120
+# Medido el 2026-11-25 en un docking real: el resultado trae **206** hechos y la tarjeta dibujaba 120, con un
+# "86 of 206 facts are not shown" al pie. Para un revisor eso es descalificador: no puede ver que se midio. Y
+# la ventana ya pliega lo que pasa de `FACTS_SHOWN` detras de un "N more measurement(s)", asi que el tope de
+# aqui no estaba protegiendo la pantalla: estaba tirando datos antes de que la pantalla los viera.
+MAX_FACTS = 400
 MAX_SERIES_BLOCKS = 3
 MAX_LINKS = 60
 MAX_TEXT = 4000
 MAX_SCALARS_IN_A_LIST = 40
+#: A partir de aqui, un vector de numeros se dibuja en vez de escribirse en una fila.
+#: Seis es donde una frase deja de leerse de un vistazo y una curva empieza a decir algo.
+_MIN_PUNTOS_PARA_CURVA = 6
 MAX_DEPTH = 12
 
 # The word that stands in a table cell the payload did not fill. A word, because `null`, `0`, `""` and `"N/A"` are
@@ -124,12 +131,46 @@ PDB_KEYS = ("pdb", "pdb_data", "complex_pdb", "pdb_text")
 # gives its viewer, a ligand inside its protein. Carrying only SDF, as this module did, dropped the protein and
 # named the ligand "SDF only"; the card had no structure at all for that payload.
 # Longest and most specific key first, because `pdb` is a suffix of nothing but `protein_pdb` IS a key of its own.
+def _rol_por_contenido(role: str, fmt: str, text: str) -> str:
+    """Corrige el rol mirando la ESTRUCTURA, no el nombre del formato.
+
+    `_struct_parts` decide `role = "protein" if fmt in ("pdb","cif") else ...`,
+    o sea por el formato. Pero el formato no dice QUE hay dentro: un confórmero
+    de una molécula pequeña tambien es un PDB, y llegaba etiquetado `protein`.
+
+    Importa porque el visor NO los dibuja igual: `app.js` separa receptor
+    (`protein|complex|pocket`) de ligando (`ligand|molecule`) y al receptor lo
+    trata como cadena. Un ligando de 21 átomos sin esqueleto peptídico dibujado
+    como proteína sale vacío o deformado -- y eso no se lee como un fallo, se lee
+    como "esta molécula no tiene estructura".
+
+    La regla es del contenido: un PDB SIN un solo registro `ATOM  ` y con
+    `HETATM` no es una proteína. Vale para cualquier ligando, no solo para los
+    confórmeros que genera `pipeline_finalize`.
+    """
+    if role not in ("protein", "complex", "structure"):
+        return role
+    if fmt not in ("pdb", "cif", "pdbqt"):
+        return role
+    if re.search(r"(?m)^ATOM  ", text or ""):
+        return role
+    return "ligand" if "HETATM" in (text or "") else role
+
+
 STRUCT_KEYS: tuple[tuple[str, str, str], ...] = (
     ("ligand_sdf", "sdf", "ligand"), ("ligand_mol", "sdf", "ligand"),
     ("protein_pdb", "pdb", "protein"), ("receptor_pdb", "pdb", "protein"),
     ("complex_pdb", "pdb", "complex"), ("pocket_pdb", "pdb", "pocket"),
     ("mol_block", "sdf", "molecule"), ("sdf_text", "sdf", "molecule"),
     ("pdb_text", "pdb", "protein"), ("pdb_data", "pdb", "protein"),
+    # La pose de Vina llega en PDBQT, y sin estas claves caia a un bloque de TEXTO: 48 lineas HETATM con
+    # coordenadas y cargas parciales, dibujadas como si fueran prosa, y cortadas a los 1 000 caracteres. Era a
+    # la vez el bloque mas ruidoso de la tarjeta y lo que el investigador mas quiere ver, porque ES la pose.
+    # `3Dmol-min.js` y `molstar.js` leen `pdbqt` nativamente —comprobado en el vendor de esta app—, asi que el
+    # formato viaja con su nombre de verdad y no disfrazado de `pdb`.
+    ("best_pose_pdbqt", "pdbqt", "pose"), ("pose_pdbqt", "pdbqt", "pose"),
+    ("ligand_pdbqt", "pdbqt", "ligand"), ("receptor_pdbqt", "pdbqt", "protein"),
+    ("pdbqt", "pdbqt", "pose"),
     ("mmcif", "cif", "structure"), ("cif", "cif", "structure"),
     ("mol_3d", "sdf", "molecule"),        # a STRING under this key is the structure itself; a dict under it is
                                           # a container, and `_walk` finds its `ligand_sdf` / `protein_pdb`
@@ -140,11 +181,17 @@ STRUCT_KEYS: tuple[tuple[str, str, str], ...] = (
 STRUCT_MARK = {
     "sdf": re.compile(r"^.*\n.*\n.*\n\s*\d+\s+\d+.*V[23]000|\$\$\$\$|M  END", re.S),
     "pdb": PDB_MARK,
+    # PDBQT son registros de atomos como el PDB, con dos columnas mas (carga parcial y tipo de atomo de
+    # AutoDock). Se comprueba igual, y ademas se acepta el `ROOT`/`TORSDOF` que solo el PDBQT escribe.
+    "pdbqt": re.compile(r"^(ATOM|HETATM|MODEL|ROOT|REMARK)\s|^TORSDOF\s", re.M),
     "cif": re.compile(r"^data_|_atom_site\.", re.M),
 }
 # One structure per card. A protein is ~129 KB and a result carries one per candidate; ten of them would be a card
 # nobody can load. The rest are named and counted, never silently dropped.
 MAX_STRUCT_BYTES = 4 * 1024 * 1024
+# Cuantas estructuras DISTINTAS dibuja una tarjeta. Era 1, y una corrida de peptidos dejaba nueve
+# fuera -- el ligando, el complejo y la pose de cada candidato -- resumidas en una frase.
+MAX_STRUCTURES = 3
 
 
 # --------------------------------------------------------------------------- small readers
@@ -366,9 +413,86 @@ def _short_json(v: Any, limit: int = 200) -> str:
     return s if len(s) <= limit else s[:limit] + f"… (+{len(s) - limit} characters)"
 
 
+#: Segmentos de ruta que no aportan nada a un lector humano: son la fontaneria del resultado.
+_RUIDO_DE_RUTA = frozenset({
+    "value", "values", "data", "result", "results", "payload", "body", "out", "output",
+    "detail", "details", "info", "meta", "fields", "items", "entries", "content",
+})
+
+#: Siglas y nombres propios que se escriben como son, no capitalizados a lo bruto.
+_TAL_CUAL = {
+    "vqe": "VQE", "qaoa": "QAOA", "qubo": "QUBO", "qsvm": "QSVM", "qnn": "QNN", "gpu": "GPU",
+    "cpu": "CPU", "ibm": "IBM", "admet": "ADMET", "smiles": "SMILES", "pdb": "PDB",
+    "sdf": "SDF", "rmsd": "RMSD", "iptm": "ipTM", "ptm": "pTM", "sqd": "SQD", "mps": "MPS",
+    "ai": "AI", "ml": "ML", "api": "API", "id": "ID", "ec50": "EC50", "ic50": "IC50",
+    "kd": "Kd", "ki": "Ki", "tpm": "TPM", "ntpm": "nTPM", "hpa": "HPA", "fda": "FDA",
+    "pk": "PK", "pd": "PD", "pbpk": "PBPK", "mmgbsa": "MM-GBSA", "grn": "GRN", "qmf": "QMF",
+    "qgr": "QGR", "crn": "CRN", "dna": "DNA", "rna": "RNA", "mw": "MW", "logp": "logP",
+}
+
+
+def _parece_ruta(label: str) -> bool:
+    """¿Es una ruta de campo, o una frase que alguien ya escribio para leerse?
+
+    Una ruta no lleva espacios y se construye con puntos, guiones bajos o indices: `admet.logp`,
+    `candidates[0].mol_3d`, `optimal_params`. Una frase los lleva. La distincion importa porque
+    `_humano` reescribe mayusculas y separadores, y hacerle eso a un descargo escrito a mano le
+    cambia el enfasis.
+    """
+    if not label:
+        return False
+    if " " in label.strip():
+        return False
+    return ("." in label) or ("_" in label) or ("[" in label) or label.islower()
+
+
+def _humano(path: str) -> str:
+    """Una etiqueta que una persona lee, a partir de la ruta del campo.
+
+    Por que existe: hasta el 2026-11-25 la etiqueta ERA la ruta. El dueño veia esto en su propia
+    aplicacion, y lo llamo "desordenado como JSON" tres veces:
+
+        cell_state_transition_detail.basis: 2 genes up vs 0 down (net activation)
+        quantum_compute.qgr_vqe_gpu.optimal_params: 0.7350292869745088, 0.386621827886697, ...
+        geneformer_xcheck.honest_note: Geneformer is an INDEPENDENT single-cell ...
+
+    Tenia razon y no era una cuestion de gusto: una ruta con puntos seguida de dos puntos y un valor
+    ES JSON, solo con otra tipografia. La informacion estaba ahi y la forma la escondia.
+
+    Lo que hace: se queda con los dos ultimos segmentos utiles, tira la fontaneria (`value`, `data`,
+    `result`, `detail`…), separa las palabras y respeta las siglas — `qgr_vqe_gpu` no es "Qgr Vqe
+    Gpu". Dos segmentos y no uno porque `basis` a secas no dice de que, y dos bastan para situarlo.
+
+    La ruta COMPLETA no se tira: quien llama la guarda en el campo `path` del bloque. Esa es la
+    regla de la casa — se muestra de donde sale un numero — y una etiqueta legible no es excusa para
+    perder la procedencia, solo para no gritarla.
+    """
+    limpio = path.replace("[", ".").replace("]", "")
+    segs = [s for s in limpio.split(".") if s and not s.isdigit()]
+    utiles = [s for s in segs if s.lower() not in _RUIDO_DE_RUTA] or segs[-1:]
+    if not utiles:
+        return ""
+    def _pal(s: str) -> str:
+        trozos = [_TAL_CUAL.get(w.lower(), w) for w in s.split("_") if w]
+        trozos = [w if w in _TAL_CUAL.values() else w.lower() for w in trozos]
+        return " ".join(trozos)
+    etq = " · ".join(_pal(s) for s in utiles[-2:])
+    return etq[:1].upper() + etq[1:] if etq else ""
+
+
 def _text_block(s: str, label: str = "") -> dict:
     body = s if len(s) <= MAX_TEXT else s[:MAX_TEXT] + f"\n… {len(s) - MAX_TEXT} further characters are not shown."
-    return {"type": "text", "text": f"{label}: {body}" if label else body}
+    if not label:
+        return {"type": "text", "text": body}
+    if not _parece_ruta(label):
+        # Ya es una frase escrita para leerse: pasarla por `_humano` la desfigura. Paso el 2026-11-25
+        # con "lo que este numero NO es", el descargo del motor de MD, que salio como
+        # "Lo que este numero no es" — y con una frase que avisa de lo que un numero NO es, cambiarle
+        # las mayusculas es cambiarle el enfasis.
+        return {"type": "text", "text": f"{label}: {body}"}
+    etq = _humano(label)
+    # `path` conserva la ruta exacta aunque la etiqueta ya no la grite.
+    return {"type": "text", "text": f"{etq}: {body}" if etq else body, "path": label}
 
 
 def _cut(what: str, left_out: int, total: int, cap: int, unit: str) -> dict:
@@ -425,11 +549,21 @@ def _table(items: list, label: str) -> list[dict]:
         sample = next((r[c] for r in kept if c in r and _honest_absent(r.get(c)) is None), None)
         unit = _unit_for(c, sample, rows_in[0] if rows_in else None)
         head.append(f"{c} ({unit})" if unit else c)
-    out: list[dict] = [{"type": "table", "columns": head, "rows": body}]
+    # El titulo no es adorno: una tabla con columnas `sign / source / target` y sin nombre no dice
+    # si son interacciones de genes, contactos del ligando o aristas de una ruta. El dueño veia tres
+    # tablas seguidas sin titulo el 2026-11-25 y no podia distinguirlas.
+    tabla: dict = {"type": "table", "columns": head, "rows": body}
+    if label:
+        etq = _humano(label) if _parece_ruta(label) else label
+        if etq:
+            tabla["label"] = etq
+            tabla["path"] = label
+    out: list[dict] = [tabla]
     for c, hits in missing.items():
         whys = sorted({w for _, w in hits})
         where = "every row" if len(hits) == len(kept) else "rows " + ", ".join(str(i) for i, _ in hits[:20])
-        out.append({"type": "absent", "what": f"{label}.{c}", "why": f"{where}: {'; '.join(whys)[:400]}"})
+        out.append({"type": "absent", "what": _humano(f"{label}.{c}") or f"{label}.{c}",
+                    "why": f"{where}: {'; '.join(whys)[:400]}", "path": f"{label}.{c}"})
     if len(rows_in) > len(kept):
         out.append(_cut(label, len(rows_in) - len(kept), len(rows_in), MAX_TABLE_ROWS, "rows"))
     if others:
@@ -545,7 +679,8 @@ class _Draw:
             return
         why = _honest_absent(value)
         if why is not None:
-            self.gone.append({"type": "absent", "what": label or "payload", "why": why})
+            self.gone.append({"type": "absent", "what": _humano(label) or "payload", "why": why,
+                              **({"path": label} if label else {})})
             return
         if _honest(value):
             self._row(label, value.get("value"), value, parent)
@@ -595,6 +730,31 @@ class _Draw:
                 self.blocks += _table(value, label or "rows")
                 return
             if all(_is_scalar(x) for x in value):
+                # Un vector de numeros se DIBUJA; solo los cortos se escriben en una fila.
+                #
+                # Hasta el 2026-11-25 todo iba a `", ".join(str(x))`, y el dueño veia esto en su
+                # propia aplicacion:
+                #
+                #   QGR VQE GPU · optimal params: 0.7350292869745088, 0.386621827886697,
+                #   0.07883999720562514, 0.5224652027914818, 0.22321968874899173, 1.108...
+                #
+                # Veinte flotantes a doble precision en una frase no se leen: se saltan. Una curva de
+                # indice contra valor dice en un golpe de vista lo que la frase esconde — si los
+                # parametros estan cerca de cero, si uno se escapa, si el optimizador se movio.
+                #
+                # Los valores van COMPLETOS en `points`: redondear aqui seria cambiar lo que el
+                # resultado dice, y el redondeo de pantalla es cosa de quien dibuja.
+                numeros = [x for x in value if _numeric(x)]
+                if len(value) >= _MIN_PUNTOS_PARA_CURVA and len(numeros) == len(value):
+                    self.blocks.append({
+                        "type": "series", "x_label": "index",
+                        "y_label": _humano(label) if _parece_ruta(label) else (label or "value"),
+                        "points": [[i, float(x)] for i, x in enumerate(value[:MAX_SERIES_POINTS])],
+                    })
+                    if len(value) > MAX_SERIES_POINTS:
+                        self.blocks.append(_cut(label or "the list", len(value) - MAX_SERIES_POINTS,
+                                                len(value), MAX_SERIES_POINTS, "points"))
+                    return
                 kept = value[:MAX_SCALARS_IN_A_LIST]
                 self._row(label, ", ".join("" if x is None else str(x) for x in kept), None, parent=None)
                 if len(value) > len(kept):
@@ -612,7 +772,8 @@ class _Draw:
     def _row(self, label: str, value: Any, wrapper: Any, parent: dict | None) -> None:
         why = _honest_absent(value)
         if why is not None:
-            self.gone.append({"type": "absent", "what": label or "payload", "why": why})
+            self.gone.append({"type": "absent", "what": _humano(label) or "payload", "why": why,
+                              **({"path": label} if label else {})})
             return
         if isinstance(value, str) and len(value) > 200:
             self.blocks.append(_text_block(value, label))     # a structure file is not a fact
@@ -620,7 +781,11 @@ class _Draw:
         if len(self.rows) >= MAX_FACTS:
             self.dropped_rows += 1
             return
-        row: dict = {"label": label or "value", "value": value}
+        # La etiqueta que se LEE es humana; la ruta exacta viaja en `path`. Antes la fila decia
+        # `domain_scores.activity` y, sin ruta, el literal "value".
+        row: dict = {"label": _humano(label) or "Value", "value": value}
+        if label:
+            row["path"] = label
         unit = _unit_for(label, wrapper if wrapper is not None else value, parent)
         if unit:
             row["unit"] = unit
@@ -661,16 +826,23 @@ class _Draw:
         # `best_candidate_full`... -- asi que "clinical probability-of-success not predicted here (no validated
         # per-molecule dose model)" salia TREINTA veces en una sola tarjeta. Es un hecho sobre la corrida, no
         # treinta. Se dice una vez, con cuantos campos cayeron por el y unos cuantos nombres.
-        porque: dict[str, list[str]] = {}
+        # Se agrupa por razon, pero la RUTA viaja con el campo: agrupar no es motivo para perder la
+        # procedencia. Cuando la razon la causa un solo campo, su ruta exacta sigue en el bloque; con
+        # varios, los nombres ya los lista `what` y no hay una ruta unica que poner.
+        porque: dict[str, list[tuple[str, str | None]]] = {}
         for g in dichas:
-            porque.setdefault(str(g.get("why", "")), []).append(str(g.get("what") or "payload"))
+            porque.setdefault(str(g.get("why", "")), []).append(
+                (str(g.get("what") or "payload"), g.get("path")))
         for why, campos in list(porque.items())[:MAX_FACTS]:
             if len(campos) == 1:
-                out.append({"type": "absent", "what": campos[0], "why": why})
+                nombre, ruta = campos[0]
+                out.append({"type": "absent", "what": nombre, "why": why,
+                            **({"path": ruta} if ruta else {})})
             else:
+                nombres = [n for n, _ in campos]
                 out.append({"type": "absent",
-                            "what": f"{len(campos)} campo(s): " + ", ".join(campos[:3])
-                                    + (" …" if len(campos) > 3 else ""),
+                            "what": f"{len(nombres)} campo(s): " + ", ".join(nombres[:3])
+                                    + (" …" if len(nombres) > 3 else ""),
                             "why": why})
         if len(porque) > MAX_FACTS:
             out.append(_cut("the absent fields", len(porque) - MAX_FACTS, len(porque), MAX_FACTS, "reasons"))
@@ -681,13 +853,23 @@ class _Draw:
         if len(mudas) <= self.BARE_ONE_BY_ONE:
             return out + mudas
 
+        # Se agrupa por la RUTA, no por la etiqueta de pantalla. La etiqueta es humana desde el
+        # 2026-11-25 ("A · campo 0") y no tiene puntos que partir: hacerlo sobre ella metia los
+        # cuarenta huecos en un solo grupo llamado "el resultado" y devolvia los nombres
+        # desfigurados ("campo 0" por "campo_0"), que es justo lo que este bloque existe para no
+        # perder — quien lee quiere el nombre del campo que salio vacio.
         grupos: dict[str, list[str]] = {}
         for g in mudas:
-            what = str(g.get("what") or "payload")
-            rama, _, hoja = what.rpartition(".")
-            grupos.setdefault(rama or "el resultado", []).append(hoja or what)
+            ruta = str(g.get("path") or g.get("what") or "payload")
+            rama, _, hoja = ruta.rpartition(".")
+            grupos.setdefault(rama or "el resultado", []).append(hoja or ruta)
         for rama, hojas in list(grupos.items())[:8]:
-            out.append({"type": "absent", "what": f"{len(hojas)} campo(s) vacio(s) en {rama}",
+            # El nombre de la rama tambien se lee: "en validations.metabolic_route" era la ultima
+            # ruta cruda que quedaba en pantalla tras el cambio del 2026-11-25.
+            rama_etq = _humano(rama) if _parece_ruta(rama) else rama
+            out.append({"type": "absent",
+                        "what": f"{len(hojas)} campo(s) vacio(s) en {rama_etq or rama}",
+                        "path": rama,
                         "why": "sin valor y sin razon en el resultado: " + ", ".join(hojas[:10])
                                + (f" y {len(hojas) - 10} mas" if len(hojas) > 10 else "")})
         if len(grupos) > 8:
@@ -796,6 +978,45 @@ def _struct_parts(payload: Any) -> list[tuple[str, str, str, str]]:
 
 
 
+# Una imagen se reconoce por lo que ES, no por como la llamaron. `IMAGE_KEYS` nombra tres claves y BioQL emite
+# muchas mas: medido el 2026-11-24 sobre una corrida real de peptidos, `structure_png_b64` (39 220 caracteres de
+# PNG en base64) y `structure_svg` (3 461 de SVG) salian VOLCADOS COMO TEXTO en la tarjeta, uno por candidato.
+# Eso es la mayor parte de lo que el dueño llamaba "se ve muy JSON": no eran datos, era una foto escrita en
+# letras. Un PNG en base64 empieza siempre por la cabecera `\x89PNG`, que en base64 es `iVBORw0KGgo`; un SVG
+# lleva su propia etiqueta. Las dos son comprobaciones sobre el CONTENIDO y no aciertan por casualidad.
+PNG_B64_HEAD = "iVBORw0KGgo"
+MAX_PICTURES = 8
+
+
+def _picture_blocks(payload: Any, consumed: set[str]) -> list[dict]:
+    """Toda imagen del resultado, dibujada en vez de escrita.
+
+    Devuelve `chart_image` para los PNG y `molecule2d` para los SVG, que son los dos bloques que la ventana ya
+    sabe pintar. No renombra nada: el titulo sale de la rama donde estaba.
+    """
+    out: list[dict] = []
+    for path, value in _walk(payload):
+        if len(out) >= MAX_PICTURES:
+            break
+        if not isinstance(value, str) or len(value) < 64 or path in consumed:
+            continue
+        txt = value.strip()
+        hoja = path.rsplit(".", 1)[-1].split("[")[0]
+        if txt.startswith("data:image/"):
+            out.append({"type": "chart_image", "png_base64": txt, "title": hoja.replace("_", " ")})
+            consumed.add(path)
+        elif txt.startswith(PNG_B64_HEAD):
+            out.append({"type": "chart_image", "png_base64": txt, "title": hoja.replace("_", " ")})
+            consumed.add(path)
+        elif "<svg" in txt[:400] and "</svg>" in txt[-400:]:
+            # Por `chart_image` y NO por `molecule2d`: ese bloque solo admite PNG, y se niega a proposito a
+            # llamar PNG a lo que no lo es (`_molecule_blocks`: "the card cannot claim is a PNG"). Un SVG se
+            # dibuja igual de bien y se declara como lo que es.
+            out.append({"type": "chart_image", "svg": txt, "title": hoja.replace("_", " ")})
+            consumed.add(path)
+    return out
+
+
 def _chart_blocks(payload: Any, consumed: set[str]) -> list[dict]:
     """The charts BioQL drew itself. `visualization.charts[]` is `{title, image_base64, png_url}` — measured on a
     real result (job 10620ccd-07b: "Candidate Ranking" and one more) — and this carries them as the engine made
@@ -846,12 +1067,28 @@ def _status_blocks(payload: Any, consumed: set[str]) -> list[dict]:
         counts = {k: v for k, v in value.items()
                   if k.startswith("n_") and isinstance(v, int) and not isinstance(v, bool)}
         issues = value.get("issues")
-        block: dict = {"type": "status", "word": word.strip(), "tone": tone, "where": path or "result"}
+        # `where` dice DE DONDE sale el veredicto, y por eso se humaniza sin perder la ruta: sin
+        # eso, la linea decia "geneformer_xcheck" y se leia como una clave de JSON.
+        # Un veredicto SIN ruta es el de la corrida entera, y ponerle "result" dejaba la linea en
+        # "completed · result", que no informa de nada: la tarjeta ya se titula con lo que es. Se nombra lo
+        # que de verdad terminó.
+        donde = (_humano(path) if path and _parece_ruta(path) else path) or "la corrida"
+        block: dict = {"type": "status", "word": word.strip(), "tone": tone, "where": donde}
+        if path:
+            block["path"] = path
         if counts:
             block["counts"] = counts
         if isinstance(issues, list):
             block["issues"] = [str(i)[:200] for i in issues[:12]]
             block["issues_total"] = len(issues)
+        # BioQL repite el mismo veredicto bajo dos ramas (`geneformer_xcheck` y su copia), y el
+        # 2026-11-25 salian DOS lineas identicas "DISCORDANT … FLAG for review" seguidas. Un
+        # veredicto repetido no es dos veredictos; se dice una vez, y la rama que lo nombra primero
+        # es la que se queda.
+        if any(b.get("word") == block["word"] and b.get("counts") == block.get("counts")
+               and b.get("issues") == block.get("issues") for b in out):
+            consumed.add(f"{path}.status" if "status" in value else f"{path}.verdict")
+            continue
         out.append(block)
         consumed.add(f"{path}.status" if "status" in value else f"{path}.verdict")
         for k in counts:
@@ -972,56 +1209,79 @@ def _confidence_of(payload: Any, stem: str, consumed: set[str]) -> list[dict]:
 
 
 def _structure_blocks(payload: Any, consumed: set[str]) -> list[dict]:
-    """The 3D structure, whole. One block, carrying every part of the SAME structure — a ligand and the protein it
-    sits in are one picture, which is what BioQL's own viewer is given.
+    """Las estructuras 3D del resultado, hasta `MAX_STRUCTURES`. Cada una entera: un ligando y la proteina en la
+    que se mete son UNA foto, que es lo que recibe el visor de BioQL.
 
-    Never cut: a structure with lines missing is a different molecule, so a part too large to carry is named and
-    left out with its size, and the rest still travels.
+    Hasta el 2026-11-24 se dibujaba UNA y las demas se resumian en una frase — "9 further structure(s) in this
+    result are not drawn, one card carries one". En una corrida de peptidos esas nueve son el ligando, el
+    complejo plegado y la pose de cada candidato: justo lo que se quiere mirar. Una frase que las cuenta no es
+    una visualizacion.
+
+    El tope real sigue siendo el tamano (`MAX_STRUCT_BYTES`), compartido entre todas: una tarjeta no se vuelve
+    pesada por dibujar tres en vez de una, porque el presupuesto de bytes es el mismo.
+
+    Nunca se corta: una estructura a la que le faltan lineas es otra molecula, asi que una parte demasiado grande
+    se nombra con su tamano y se deja fuera ENTERA, y el resto viaja.
     """
     parts = _struct_parts(payload)
     if not parts:
         return []
-    out: list[dict] = []
-    first = parts[0][0]
-    stem = first.rsplit(".", 1)[0] if "." in first else ""
-    carried: list[dict] = []
-    total = 0
+
+    # Agrupadas por su rama, en el orden en que aparecen: `[0].mol_3d` y `[1].mol_3d` son dos estructuras
+    # distintas, mientras `mol_3d.ligand_sdf` y `mol_3d.protein_pdb` son dos partes de la misma.
+    orden: list[str] = []
+    por_rama: dict[str, list] = {}
     for path, role, fmt, text in parts:
-        same = (path.rsplit(".", 1)[0] if "." in path else "") == stem
-        if not same:
-            continue                       # another candidate's structure: counted below, not merged into this one
-        consumed.add(path)
-        mark = STRUCT_MARK.get(fmt)
-        if mark is not None and not mark.search(text):
-            out.append({"type": "absent", "what": f"molecule3d ({role})",
-                        "why": f"{path} is named {fmt} and its text does not read as {fmt}; the card will not hand "
-                               f"a viewer a structure under a format the payload contradicts"})
+        rama = path.rsplit(".", 1)[0] if "." in path else ""
+        if rama not in por_rama:
+            por_rama[rama] = []
+            orden.append(rama)
+        por_rama[rama].append((path, role, fmt, text))
+
+    dibujos: list[dict] = []
+    avisos: list[dict] = []
+    hechas: list[str] = []
+    total = 0
+    for rama in orden[:MAX_STRUCTURES]:
+        carried: list[dict] = []
+        for path, role, fmt, text in por_rama[rama]:
+            consumed.add(path)
+            mark = STRUCT_MARK.get(fmt)
+            if mark is not None and not mark.search(text):
+                avisos.append({"type": "absent", "what": f"molecule3d ({role})",
+                               "why": f"{path} is named {fmt} and its text does not read as {fmt}; the card will "
+                                      f"not hand a viewer a structure under a format the payload contradicts"})
+                continue
+            if total + len(text) > MAX_STRUCT_BYTES:
+                avisos.append({"type": "absent", "what": f"molecule3d ({role})",
+                               "why": f"{path} is {len(text)} bytes and the card carries at most "
+                                      f"{MAX_STRUCT_BYTES} across every structure; a structure is never cut, so "
+                                      f"this part is left out whole"})
+                continue
+            total += len(text)
+            rol = _rol_por_contenido(role, fmt, text)
+            carried.append({"role": rol, "format": fmt, "data": text, "path": path, "bytes": len(text)})
+        if not carried:
             continue
-        if total + len(text) > MAX_STRUCT_BYTES:
-            out.append({"type": "absent", "what": f"molecule3d ({role})",
-                        "why": f"{path} is {len(text)} bytes and the card carries at most {MAX_STRUCT_BYTES}; "
-                               f"a structure is never cut, so this part is left out whole"})
-            continue
-        total += len(text)
-        carried.append({"role": role, "format": fmt, "data": text, "path": path, "bytes": len(text)})
-    if carried:
-        block: dict = {"type": "molecule3d", "parts": carried, "label": stem or first}
-        # pLDDT, pTM e ipTM son métricas de un PLEGADO. Una tabla de SDF no se pliega, así que sólo se buscan
-        # cuando lo que se dibuja incluye una macromolécula (el formato lo dice: pdb o cif).
+        block: dict = {"type": "molecule3d", "parts": carried, "label": rama or por_rama[rama][0][0]}
+        # pLDDT, pTM e ipTM son metricas de un PLEGADO. Una tabla de SDF no se pliega, asi que solo se buscan
+        # cuando lo que se dibuja incluye una macromolecula (el formato lo dice: pdb o cif).
         macro = any(c["format"] in ("pdb", "cif") for c in carried)
-        conf = _confidence_of(payload, stem, consumed) if macro else []
+        conf = _confidence_of(payload, rama, consumed) if macro else []
         if conf:
             block["confidence"] = conf
         only = [c for c in carried if c["format"] == "sdf"]
         if len(carried) == 1 and only:
             block["sdf"] = only[0]["data"]          # the one-SDF shape this block had before it carried parts
-        out.insert(0, block)
-    more = {p.rsplit(".", 1)[0] for p, _, _, _ in parts} - {stem}
-    if more:
-        out.append({"type": "text",
-                    "text": f"{len(more)} further structure(s) in this result are not drawn, one card carries one: "
-                            + ", ".join(sorted(more)[:6])})
-    return out
+        dibujos.append(block)
+        hechas.append(rama)
+
+    resto = [r for r in orden if r not in hechas]
+    if resto:
+        avisos.append({"type": "text",
+                       "text": f"{len(resto)} further structure(s) in this result are not drawn; this card draws "
+                               f"up to {MAX_STRUCTURES}: " + ", ".join(sorted(resto)[:6])})
+    return dibujos + avisos
 
 
 # The eight axes of BioQL's own ADMET radar, in its own order, read off `ADMETRadarChart.tsx`'s `radar_summary`
@@ -1246,16 +1506,264 @@ def _title_of(payload: Any, kind: str, tool: str | None) -> tuple[str, str | Non
              "table": "Result", "text": "Result"}[kind]
     name = None
     if isinstance(payload, dict):
-        for key in ("pipeline", "pipeline_name", "target", "job_id", "smiles", "name", "title"):
+        # `smiles` iba cuarto, asi que un resultado sin `target` se titulaba con la cadena SMILES. Medido en
+        # un docking real de erlotinib: el titulo era
+        # "Docking · COCCOc1cc2ncnc(Nc3cccc(C#C)c3)c2cc1OCCOC". Nadie lee eso como un nombre, y encima
+        # desplazaba al identificador que SI se lee: `pdb_id` 1M17. Ahora el SMILES es el ultimo recurso y,
+        # si se usa, se acorta: la cadena entera sigue entera en sus hechos y en la figura.
+        for key in ("pipeline", "pipeline_name", "target", "target_name", "pdb_id", "receptor",
+                    "compound_name", "ligand_name", "name", "title", "job_id", "smiles"):
             v = payload.get(key)
             if isinstance(v, str) and v.strip():
-                name = v.strip()[:80]
+                name = v.strip()
+                if key == "smiles" and len(name) > 24:
+                    name = name[:22] + "\u2026"      # acortado: el completo esta en los hechos
+                name = name[:80]
                 break
     title = f"{label} · {name}" if name else label
     bits = [b for b in (tool.strip() if isinstance(tool, str) and tool.strip() else None,
                         f"{len(payload)} top-level field(s)" if isinstance(payload, dict) else
                         f"{len(payload)} entries" if isinstance(payload, list) else None) if b]
     return title, " · ".join(bits) or None
+
+
+# --------------------------------------------------------------------------- el orden en que se lee
+# Lo que se midio el 2026-11-25 en un docking real (job de erlotinib sobre 1M17), tal como salia la tarjeta:
+#
+#   4 x <absent>  ->  3 x <status>  ->  <molecule2d>  ->  <facts: box, centro, exhaustiveness>
+#   ->  <text: volcado de PDBQT donde vive "VINA RESULT: -9.158">  ->  <table poses>  ->  2 tablas GRN
+#   ->  7 x <text>  ->  15 x <absent>  ->  3 notas al pie
+#
+# El numero que contesta la pregunta —-9,158 kcal/mol, la mejor de 9 poses— estaba dentro de un volcado, en
+# el septimo bloque, despues de cuatro ausencias y de los parametros de configuracion. No faltaban datos:
+# faltaba jerarquia. Un investigador tiene que encontrar la respuesta, y encontrarla no es su trabajo.
+#
+# Y las advertencias —"in-silico scaffolding — NOT validated"— estaban mezcladas entre siete parrafos de
+# prosa, quince bloques por debajo del numero. Eso no es solo incomodo: una limitacion que se lee despues
+# del resultado ya no limita nada.
+# El numero que CONTESTA la pregunta, con su unidad y su direccion. Sin esta tabla, la afinidad de un docking
+# real (-9,158 kcal/mol) salia dentro de un volcado de PDBQT, en el septimo bloque. El dato estaba: lo que no
+# habia era un sitio donde mirarlo.
+#
+# Es una tabla de PRESENTACION, no de quimica: dice que `vina_score_kcal` se lee en kcal/mol y que mas
+# negativo es mejor. No calcula nada y no inventa nada — si ninguna columna encaja, no hay titular.
+CABECERAS = (
+    #  patron en el nombre        unidad       mejor   que mide
+    ("vina_score",                "kcal/mol",  "min",  "afinidad de acoplamiento"),
+    ("affinity_kcal",             "kcal/mol",  "min",  "afinidad de union"),
+    ("binding_affinity_kcal",     "kcal/mol",  "min",  "afinidad de union"),
+    ("binding_affinity",          "kcal/mol",  "min",  "afinidad de union"),
+    ("docking_score",             "kcal/mol",  "min",  "nota de acoplamiento"),
+    ("delta_g",                   "kcal/mol",  "min",  "energia libre de union"),
+    ("ddg",                       "kcal/mol",  "min",  "cambio de energia libre"),
+    ("ic50_nm",                   "nM",        "min",  "IC50"),
+    ("kd_nm",                     "nM",        "min",  "Kd"),
+    ("predicted_binding_kd_nm",   "nM",        "min",  "Kd predicha"),
+    ("composite_score",           "",          "max",  "nota compuesta"),
+    ("plddt",                     "",          "max",  "pLDDT"),
+    ("iptm",                      "",          "max",  "ipTM"),
+    ("qed",                       "",          "max",  "QED"),
+)
+
+_DIRECCION = {"min": "mas bajo es mejor", "max": "mas alto es mejor"}
+
+
+def _encaja_cabecera(nombre: str):
+    n = str(nombre or "").lower()
+    for patron, unidad, mejor, que in CABECERAS:
+        if patron in n:
+            return unidad, mejor, que
+    return None
+
+
+def _cabecera_de(blocks: list[dict]) -> dict | None:
+    """El titular, sacado de lo que la tarjeta YA tiene. None si nada encaja: un titular inventado seria peor.
+
+    Se mira primero en las tablas, porque una tabla de poses trae el conjunto entero y "la mejor de 9" es
+    informacion; despues en los hechos, por si el numero viene suelto.
+    """
+    for b in blocks:
+        if not isinstance(b, dict) or b.get("type") != "table":
+            continue
+        cols = b.get("columns") or []
+        filas = b.get("rows") or []
+        for j, col in enumerate(cols):
+            enc = _encaja_cabecera(col)
+            if not enc:
+                continue
+            unidad, mejor, que = enc
+            vals = [(i, f[j]) for i, f in enumerate(filas)
+                    if isinstance(f, (list, tuple)) and j < len(f) and _numeric(f[j])]
+            if not vals:
+                continue
+            i_mejor, v = (min(vals, key=lambda t: float(t[1])) if mejor == "min"
+                          else max(vals, key=lambda t: float(t[1])))
+            ruta = b.get("path") or b.get("label") or "tabla"
+            return {"type": "headline", "value": float(v), "unit": unidad, "what": que,
+                    "direction": _DIRECCION[mejor],
+                    "context": (f"la mejor de {len(vals)} de {b.get('label') or 'la tabla'}"
+                                if len(vals) > 1 else f"unico valor de {b.get('label') or 'la tabla'}"),
+                    "path": f"{ruta}[{i_mejor}].{col}"}
+    for b in blocks:
+        if not isinstance(b, dict) or b.get("type") != "facts":
+            continue
+        for r in b.get("rows") or []:
+            enc = _encaja_cabecera(r.get("path") or r.get("label"))
+            if enc and _numeric(r.get("value")):
+                unidad, mejor, que = enc
+                return {"type": "headline", "value": float(r["value"]), "unit": unidad, "what": que,
+                        "direction": _DIRECCION[mejor], "context": None,
+                        "path": r.get("path") or r.get("label")}
+    return None
+
+
+BANDA_DE_LECTURA = {
+    # el numero que contesta
+    "headline": -1,
+    # el veredicto primero: si algo falla, se ve antes que el numero
+    "gates": 0, "status": 0, "converge": 0,
+    # la evidencia: figuras y tablas, que es lo que se mira
+    "molecule3d": 1, "molecule2d": 1, "chart_image": 1, "radar": 1, "series": 1, "gallery": 1, "table": 1,
+    # los numeros
+    "facts": 2,
+    # lo que limita el resultado (se eleva desde la prosa, mas abajo)
+    "contributed": 4, "text": 4, "links": 5,
+    # y al final, de una sola vez, lo que no habia
+    "absent": 6,
+}
+BANDA_ADVERTENCIA = 3
+
+# Una frase que LIMITA el resultado, no que lo describe. Se detecta por lo que dice, no por el campo del que
+# viene, porque BioQL las escribe en notas de campos distintos cada vez.
+_LO_QUE_LIMITA = (
+    "not validated", "no validado", "no esta validado", "in-silico scaffolding", "not a ", "no es una",
+    "no es un ", "nunca se ha", "sin validar", "unresolvable", "no se pudo", "no measurement",
+    "fabricad", "placeholder", "orientativ", "preliminar", "caveat", "aviso:", "no significa",
+)
+
+
+def _limita(b: dict) -> bool:
+    txt = " ".join(str(b.get(k) or "") for k in ("text", "label", "note", "what", "why")).lower()
+    return any(t in txt for t in _LO_QUE_LIMITA)
+
+
+def _una_sola_ausencia(ausentes: list[dict]) -> dict:
+    """Las 19 ausencias de una tarjeta, en un bloque.
+
+    Diecinueve bloques diciendo "esto no estaba" ocupan mas sitio que el resultado y entierran lo que si
+    estaba. Se cuentan y se listan: la informacion es la MISMA, el sitio que ocupa no.
+    """
+    # Cada una conserva SU motivo. La primera version de esto ponia solo los nombres en `items` y resumia los
+    # motivos en "27 motivos distintos", y lo pillo `test_la_corrida_real_cabe_en_una_tarjeta`: la frase "no
+    # quantum or AI binding component present this run" desaparecia de la tarjeta. Juntar para que ocupe menos
+    # no puede significar tirar informacion; significa plegarla.
+    items = [{"what": str(a.get("what") or "?"),
+              "why": str(a.get("why") or "")} for a in ausentes]
+    porques = {i["why"] for i in items if i["why"]}
+    uno = {"type": "absent", "what": f"{len(items)} campo(s) sin valor", "items": items[:80]}
+    if len(items) > 80:
+        uno["more"] = len(items) - 80
+    if len(porques) == 1:
+        uno["why"] = porques.pop()
+    elif porques:
+        uno["why"] = f"{len(porques)} motivos distintos, cada uno con su campo"
+    return uno
+
+
+def _juntar_prosa_repetida(blocks: list[dict]) -> list[dict]:
+    """La misma frase escrita una vez por rama, junta y con las ramas nombradas.
+
+    Medido en el docking real de 1M17, tres bloques consecutivos:
+
+        Cell simulation · validation status: in-silico scaffolding — NOT validated against real...
+        Pharmacology    · validation status: in-silico scaffolding — NOT validated against real...
+        Toxicology      · validation status: in-silico scaffolding — NOT validated against real...
+
+    Una advertencia repetida tres veces no avisa tres veces: se lee como relleno y se salta, que es lo
+    contrario de lo que una advertencia tiene que conseguir. Junta dice lo mismo en una linea y nombra las
+    tres ramas, asi que no se pierde cual aplica a cual.
+
+    Solo se juntan si el CAMPO coincide ademas del cuerpo: "validation status" en las tres. Si una rama lo
+    dice de otro campo, es otra afirmacion y se queda sola.
+    """
+    def partes(b):
+        t = str(b.get("text") or "")
+        if ": " not in t:
+            return None
+        cab, cuerpo = t.split(": ", 1)
+        if " \u00b7 " not in cab:
+            return None
+        *rama, campo = cab.split(" \u00b7 ")
+        if not rama:
+            return None
+        return (" \u00b7 ".join(rama), campo, cuerpo)
+
+    grupos: dict = {}
+    for i, b in enumerate(blocks):
+        if not (isinstance(b, dict) and b.get("type") == "text"):
+            continue
+        pz = partes(b)
+        if pz is None:
+            continue
+        grupos.setdefault((pz[1], pz[2]), []).append((i, pz[0]))
+
+    fusionar = {}
+    for (campo, cuerpo), miembros in grupos.items():
+        if len(miembros) < 2:
+            continue
+        primero = miembros[0][0]
+        ramas = ", ".join(r for _, r in miembros)
+        fusionar[primero] = f"{ramas} \u00b7 {campo}: {cuerpo}"
+        for i, _ in miembros[1:]:
+            fusionar[i] = None
+
+    if not fusionar:
+        return blocks
+    fuera = []
+    for i, b in enumerate(blocks):
+        if i in fusionar:
+            if fusionar[i] is None:
+                continue
+            b = {**b, "text": fusionar[i]}
+        fuera.append(b)
+    return fuera
+
+
+def ordenar_para_leer(blocks: list[dict]) -> list[dict]:
+    """Los mismos bloques, en el orden en que se leen. No se quita ni uno.
+
+    Estable dentro de cada banda, asi que el orden con el que BioQL los produjo se conserva donde importa
+    (las poses siguen en su orden, los hechos en el suyo).
+    """
+    if not isinstance(blocks, list):
+        return blocks
+    blocks = _juntar_prosa_repetida(blocks)
+    ausentes = [b for b in blocks if isinstance(b, dict) and b.get("type") == "absent"]
+    resto = [b for b in blocks if not (isinstance(b, dict) and b.get("type") == "absent")]
+
+    def banda(par):
+        i, b = par
+        t = b.get("type") if isinstance(b, dict) else "text"
+        base = BANDA_DE_LECTURA.get(t, 4)
+        if base >= 4 and _limita(b):
+            base = BANDA_ADVERTENCIA          # una limitacion se lee con el resultado, no 15 bloques despues
+        return (base, i)
+
+    fuera = [b for _, b in sorted(enumerate(resto), key=banda)]
+    if not any(isinstance(b, dict) and b.get("type") == "headline" for b in fuera):
+        cab = _cabecera_de(fuera)
+        if cab:
+            fuera.insert(0, cab)
+    # El umbral es el que ya estaba decidido aqui, `_Draw.BARE_ONE_BY_ONE`, y por la razon que su comentario
+    # da: en un ADMET de doce endpoints cada hueco importa POR SU NOMBRE —quien lee quiere saber que `ld50_zhu`
+    # salio nulo, no que "falta un campo"—. Lo que esto arregla es otra cosa: el muro. En el docking real de
+    # 1M17 llegaban DIECINUEVE bloques de ausencia, porque vienen de emisores distintos y cada uno aplicaba el
+    # umbral por separado, asi que el total nunca se miraba. Pasado el mismo 12, se juntan.
+    if len(ausentes) > _Draw.BARE_ONE_BY_ONE:
+        fuera.append(_una_sola_ausencia(ausentes))
+    else:
+        fuera.extend(ausentes)
+    return fuera
 
 
 # --------------------------------------------------------------------------- the one public call
@@ -1278,6 +1786,9 @@ def card(payload: Any, tool: str | None = None, meta: dict | None = None) -> dic
         blocks += cards_gaps.gap_blocks(payload, consumed)
         blocks += _status_blocks(payload, consumed)
         blocks += _chart_blocks(payload, consumed)
+        # Despues de `_chart_blocks`, que ya reclama las de `visualization.charts[]` con su titulo propio; esto
+        # recoge las que quedan sueltas por el arbol y que si no acabarian escritas en base64.
+        blocks += _picture_blocks(payload, consumed)
         blocks += _gates_blocks(payload, consumed)
         blocks += _radar_blocks(payload, consumed)
         blocks += _md_ensemble_blocks(payload, consumed)
@@ -1300,7 +1811,7 @@ def card(payload: Any, tool: str | None = None, meta: dict | None = None) -> dic
             "provenance": _provenance_of(payload, meta.get("provenance")),
             "verdict": verdict if isinstance(verdict, str) and verdict.strip() else None,
             "findings": list(findings) if isinstance(findings, list) else [],
-            "blocks": blocks}
+            "blocks": ordenar_para_leer(blocks)}
 
 
 # --------------------------------------------------------------------------- the sections of a result
@@ -1364,7 +1875,8 @@ SECTIONS: tuple[tuple[str, str, tuple[tuple[str, ...], ...]], ...] = (
     ('fep', 'FEP',
      (('fep_rbfe_alchemical', 'fep_rbfe'),)),   # FEPResultsCard
     ('diffdock', 'DiffDock',
-     (('engine', 'docking.engine', 'diffdock'),)),   # DiffDockCard
+     (('diffdock', 'docking.diffdock', 'engine~diffdock', 'docking.engine~diffdock'),)),   # DiffDockCard
+     # `engine` a secas quitado: la lleva medio BioQL y titulaba "DiffDock" cualquier resultado con motor.
     ('genmol', 'GenMol',
      (('generative_genmol', 'genmol'),)),   # GenMolCard
     ('binder', 'Binder Design',
@@ -1401,6 +1913,31 @@ SECTIONS: tuple[tuple[str, str, tuple[tuple[str, ...], ...]], ...] = (
      (('visualization',),)),   # PipelineVisualization
 # 39 secciones
 )
+
+
+def _mira(payload: Any, spec: str) -> tuple[str, Any] | None:
+    """(ruta, valor) si la condicion resuelve, o None.
+
+    `ruta` sola es la semantica de BioQL: basta con que el campo este. `ruta~texto` exige ADEMAS que el valor
+    nombre ese texto, y existe porque una condicion de sola-presencia sobre una clave generica enciende la
+    tarjeta en todos los resultados. Lo dice ya dos veces este mismo fichero —`pipeline` en QDiffVision,
+    `success` en Quantum cell— y volvio a pasar con `engine`: una corrida de celula cuantica cuyo motor era
+    "quantum_cell (Molevera) + Bionics" salia titulada "DiffDock", y la seccion se LLEVABA el campo `engine`
+    fuera del resto, asi que el motor de verdad no se leia en ningun sitio.
+
+    El predicado solo se aplica a un valor escalar: con un diccionario, `str(v)` contendria el texto por
+    accidente, y una coincidencia por accidente es el defecto que esto cierra.
+    """
+    ruta, _, exige = spec.partition("~")
+    v = _at(payload, ruta)
+    if not _nonempty(v):
+        return None
+    if exige:
+        if not isinstance(v, (str, int, float, bool)):
+            return None
+        if exige.lower() not in str(v).lower():
+            return None
+    return (ruta, v)
 
 
 def _at(payload: Any, path: str) -> Any:
@@ -1442,9 +1979,8 @@ def sections(payload: Any) -> list[tuple[str, str, str, Any]]:
         for alternatives in specs:
             hit = None
             for path in alternatives:
-                v = _at(payload, path)
-                if _nonempty(v):
-                    hit = (path, v)
+                hit = _mira(payload, path)
+                if hit is not None:
                     break
             if hit is None:
                 ok = False
