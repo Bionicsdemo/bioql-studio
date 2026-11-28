@@ -64,6 +64,7 @@ CASTELLANO = re.compile(
     r"modalidad|subtitulo|titulo|aviso|clase|puesto|peso|carga|sintesis|proteasas|fabricable|"
     r"agregacion|grupo|lectura|clasico|cuantico|medida|emparejado|anticuerpo|peptido|"
     r"entrada|modelo|falta|hidrogenos?|segundo|corriente|guardado|guardada|cargo|registro|"
+    r"medida|medidas|nota|notas|ruta|rutas|texto|cifra|cifras|"
     r"acercamiento|ligando|trazar|trazado|recorrer|reproduce|pantalla|boton|botones"
     r")(?![A-Za-z_-])", re.I)
 
@@ -71,7 +72,7 @@ SIN_CODIGO = re.compile(r"\$\{[^}]*\}")       # `${...}` es codigo: no se lee
 
 
 def _castellano(s: str) -> bool:
-    if len(s) < 8:
+    if len(s) < 6:          # `medidas` tiene 7 y se dibujaba como titulo de un grafico
         return False
     if any(c in s for c in CITAS_DEL_BACKEND):
         return False

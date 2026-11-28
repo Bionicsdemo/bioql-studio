@@ -2648,26 +2648,76 @@ function cardNode(card) {
       body.appendChild(hl);
     } else if (b.type === "facts") {
       const rows = b.rows || [];
-      const g = el("div", "facts");
-      const hid = [];
-      rows.forEach((r, i) => {
+      // Medido en el docking real de 1M17: 208 hechos. Se dibujaban los 8 primeros y los 200
+      // restantes iban detras de un "200 more measurement(s)" — y esos 8 eran `created_at`,
+      // `job_id`, `box_size`, `exhaustiveness`: los PARAMETROS de la corrida, no lo medido.
+      // Quien abre la tarjeta para mirar toxicologia no tenia forma de saber que habia
+      // toxicologia dentro. La ruta ya trae la rama (`result.toxicology.*`), asi que las ramas
+      // se nombran y se cuentan: 208 campos sin estructura pasan a 26 grupos con su cuenta, y
+      // "Toxicology 9" se abre de un clic. No se quita ni se reordena ningun campo.
+      const grupos = new Map();
+      rows.forEach((r) => {
+        const rama = factKey(r.label).branch;
+        if (!grupos.has(rama)) grupos.set(rama, []);
+        grupos.get(rama).push(r);
+      });
+      const sueltos = grupos.get("") || [];
+      grupos.delete("");
+      // Dentro de un grupo la rama ya la dice la cabecera: repetirla encima de cada campo es
+      // la misma palabra veintiseis veces y tres lineas de alto por campo.
+      const dibujaHecho = (r, conRama) => {
         const f = el("div", "fact" + (r.absent ? " absent" : ""));
         // La ruta exacta del campo, al pasar el raton. La regla de la casa es que se vea DE DONDE
         // sale un numero; una etiqueta legible no es excusa para perderla, solo para no gritarla.
         if (r.path) f.title = r.path;
         const nm = factKey(r.label);
-        if (nm.branch) f.appendChild(el("div", "fact-br", nm.branch));
+        if (nm.branch && conRama !== false) f.appendChild(el("div", "fact-br", nm.branch));
         f.appendChild(el("div", "fact-k", nm.key));
         const v = el("div", "fact-v");
         v.appendChild(txt(r.value === null || r.value === undefined ? (r.note || "not computed") : r.value));
         if (r.unit) v.appendChild(el("span", "unit", r.unit));
         f.appendChild(v);
-        if (i >= FACTS_SHOWN) { f.hidden = true; hid.push(f); }
-        g.appendChild(f);
-      });
-      body.appendChild(g);
-      moreToggle(body, hid, hid.length + " more measurement(s)");
-      const bars = barsNode(rows.filter((r) => !r.absent), b.title || "medidas");
+        return f;
+      };
+      // Pocas ramas no son una estructura que ayude: con una sola rama, agrupar solo anade un
+      // titulo y un clic. Se agrupa cuando hay de verdad donde elegir.
+      const agrupar = grupos.size >= 2 && rows.length > FACTS_SHOWN;
+      if (!agrupar) {
+        const g = el("div", "facts");
+        const hid = [];
+        rows.forEach((r, i) => {
+          const f = dibujaHecho(r);
+          if (i >= FACTS_SHOWN) { f.hidden = true; hid.push(f); }
+          g.appendChild(f);
+        });
+        body.appendChild(g);
+        moreToggle(body, hid, hid.length + " more measurement(s)");
+      } else {
+        if (sueltos.length) {
+          const g = el("div", "facts");
+          sueltos.forEach((r) => g.appendChild(dibujaHecho(r)));
+          body.appendChild(g);
+        }
+        grupos.forEach((suyas, rama) => {
+          const caja = el("div", "fact-group");
+          const cab = el("button", "fact-gh");
+          cab.type = "button";
+          cab.appendChild(icon("chev", "chev"));
+          cab.appendChild(el("span", "nm", rama));
+          cab.appendChild(el("em", "ct", String(suyas.length)));
+          const g = el("div", "facts");
+          g.hidden = true;
+          suyas.forEach((r) => g.appendChild(dibujaHecho(r, false)));
+          cab.addEventListener("click", () => {
+            g.hidden = !g.hidden;
+            caja.classList.toggle("open", !g.hidden);
+          });
+          caja.appendChild(cab);
+          caja.appendChild(g);
+          body.appendChild(caja);
+        });
+      }
+      const bars = barsNode(rows.filter((r) => !r.absent), b.title || "measurements");
       if (bars) body.appendChild(bars);
     } else if (b.type === "table") {
       // Sin titulo, tres tablas seguidas de columnas `sign / source / target` son indistinguibles.
