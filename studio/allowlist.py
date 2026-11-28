@@ -55,6 +55,78 @@ DEFAULTS: dict[str, dict] = {
                             "why": "The finished result of one pipeline job, which BioQL keeps off the status body."},
     "motifs_list": {"schema_known": True, "method": "GET", "path": "/api/motifs/list", "kind": "status", "timeout": 30,
                     "why": "The chemical motif catalogue (SMARTS)."},
+    # La secuencia de una proteina, de UniProt a traves de BioQL. Es `status` y no `compute`: una consulta a una
+    # base publica no gasta GPU ni toca hardware. Sin esta entrada el trabajo se quedaba parado en el sitio mas
+    # tonto posible — Protenix y el docking piden `target_sequence`, BioQL sabia resolverlo, y Studio no tenia
+    # por donde pedirselo; la alternativa era recitar un receptor de 460 residuos de memoria, que es inventarse
+    # la entrada de una medida.
+    # Las tres de docking van a mano y no desde el registro, por dos cosas que el registro no dice:
+    # que el trabajo se sigue en `/api/docking/status/<id>` y no en el de pipelines, y que parametros
+    # lee el handler. Sin lo segundo, `schema_known` era falso y el modelo tenia que adivinar los
+    # nombres entre 502 entradas; `center` queda OPCIONAL a proposito -- lo exige el motor de Vina y
+    # no DiffDock, y la ruta ya contesta 400 nombrandolo, asi que Studio no se pone mas estricto que BioQL.
+    # `peptide_discovery` se escribe a mano por lo mismo que las de docking, y con una razon mas: el registro de
+    # BioQL declara SIETE parametros y el handler (`script_executor_server._run_peptide_discovery`) LEE DIECIOCHO.
+    # Como la entrada traia esquema declarado, `Adapter.check` rechazaba los once que faltan -- entre ellos
+    # `mmgbsa`, que es EL FRENO DE GASTO. El 2026-11-24 una corrida real se nego por eso, y el efecto practico de
+    # una entrada estrecha fue que el unico modo de llamar a la ruta era SIN poder apagar lo que cuesta dinero.
+    #
+    # `mmgbsa: false` NO hace la llamada gratis: el plegado del candidato rank-1 (`_chai_task`, ESMFold2 con
+    # respaldo Chai-1, ~99 s de GPU) corre bajo `if rank == 1:` y no mira esa bandera. Lo que `mmgbsa` apaga es
+    # el ΔG por candidato ranqueado. Eso esta en el `why` porque es lo que decide si alguien pulsa o no.
+    "peptide_discovery": {"schema_known": True, "method": "POST", "path": "/api/quantum/peptide_discovery",
+                          "kind": "compute", "via": "submit", "timeout": 43200,
+                          "required": ["target"],
+                          "optional": ["indication", "n_candidates", "peptide_length", "optimize_for",
+                                       "run_quantum", "mmgbsa", "compute_binding_free_energy", "constraints",
+                                       "pdb_id", "reference_pdb", "target_fasta", "disease_variants",
+                                       "fast_mode", "full_pipeline", "seed", "generator_peptide_length",
+                                       "generator_temperature", "demo_mode"],
+                          "why": "De novo therapeutic peptides for ONE target. `optimize_for` is binding | "
+                                 "stability | permeability. It ALWAYS folds the rank-1 candidate (~99 s GPU); "
+                                 "`mmgbsa: false` only turns off the per-candidate MM-GBSA, it is not free."},
+    "api_docking_status": {"schema_known": True, "method": "GET", "path": "/api/docking/status/{job_id}",
+                           "kind": "status", "timeout": 60, "required": ["job_id"], "absent_on_404": True,
+                           "why": "Where a docking job BioQL accepted reports its state and its poses."},
+    "docking_classical": {"schema_known": True, "method": "POST", "path": "/api/docking/classical",
+                          "kind": "compute", "via": "submit", "timeout": 43200,
+                          "required": ["smiles", "pdb_id"],
+                          "optional": ["center", "box_size", "exhaustiveness", "quantum_refine", "engine"],
+                          "poll": "/api/docking/status/{job_id}",
+                          "why": "AutoDock Vina docking of one ligand into one PDB structure. `center` is the "
+                                 "box centre in angstroms and Vina needs it; `quantum_refine` costs real IBM time "
+                                 "and is off unless asked."},
+    "api_docking_batch": {"schema_known": True, "method": "POST", "path": "/api/docking/batch",
+                          "kind": "compute", "via": "submit", "timeout": 43200,
+                          "required": ["smiles_list", "pdb_id", "center"],
+                          "optional": ["box_size", "exhaustiveness", "quantum_refine"],
+                          "poll": "/api/docking/status/{job_id}",
+                          "why": "The same docking for up to 50 ligands against one receptor, ranked."},
+    "quantum_peptide_discovery": {"schema_known": True, "method": "POST",
+                                  "path": "/api/quantum/peptide_discovery", "kind": "compute", "via": "submit",
+                                  "timeout": 43200, "required": ["target"],
+                                  "optional": ["indication", "n_candidates", "peptide_length", "optimize_for",
+                                               "run_quantum", "mmgbsa", "compute_binding_free_energy",
+                                               "constraints", "pdb_id", "reference_pdb", "target_fasta",
+                                               "disease_variants", "fast_mode", "full_pipeline", "seed",
+                                               "generator_peptide_length", "generator_temperature",
+                                               "demo_mode"],
+                                  "why": "The same route as `peptide_discovery`, under BioQL's other name for it."},
+    # `use_ibm` por llamada: iterar sin cola de IBM (segundos) y guardar el hardware para la corrida
+    # que se va a reportar (~10 min, casi todo espera en la cola). El resultado dice donde corrio.
+    "api_quantum_cell_validate": {"schema_known": True, "method": "POST",
+                                  "path": "/api/quantum_cell/validate", "kind": "compute",
+                                  "via": "submit", "timeout": 43200,
+                                  "required": ["targets"],
+                                  "optional": ["smiles", "molecule_smiles", "cell_type",
+                                               "concentration_uM", "use_ibm"],
+                                  "why": "Five domain validations on one cell type. `targets` is a LIST. "
+                                         "`use_ibm: false` skips the IBM queue (seconds instead of ~10 min); "
+                                         "the answer always says which backend measured it."},
+    "api_protein_sequence": {"schema_known": True, "method": "GET", "path": "/api/protein/sequence",
+                             "kind": "status", "timeout": 60, "required": ["gene"],
+                             "optional": ["accession", "organism_id"], "absent_on_404": True,
+                             "why": "The canonical reviewed protein sequence for a gene symbol (UniProt)."},
     "smiles_to_3d": {"schema_known": True, "method": "POST", "path": "/api/smiles-to-3d", "kind": "local", "timeout": 120,
                      "required": ["smiles"], "why": "A 3D structure (SDF) for a SMILES, computed locally."},
     "render_2d": {"schema_known": True, "method": "POST", "path": "/api/render/2d", "kind": "local", "timeout": 120,
@@ -90,6 +162,13 @@ def _norm(name: str, e: dict) -> dict:
            # que no lo es romperia llamadas que hoy funcionan -- asi que esto solo sirve para DECIR en la
            # descripcion que nombres espera la ruta, que era lo que Claude tenia que adivinar en 386 de 502.
            "params_seen": sorted(set(e.get("params_seen") or [])),
+           # La ruta donde se sigue el trabajo que esta ruta ANUNCIA, cuando no es la de BioQL.
+           # `/api/docking/classical` contesta 202 con `{job_id, status: "submitted"}` y guarda el
+           # trabajo en su propio registro (`_docking_jobs`), que NO es el de `/api/pipeline/job/<id>`.
+           # Sin esto el adaptador seguia el trabajo EXTERIOR -- el que solo envuelve el POST -- lo veia
+           # terminado en cuanto el POST contestaba, y devolvia el acuse como si fuera el resultado: un
+           # docking real de 9 poses quedaba inalcanzable detras de un "completado" que no lo estaba.
+           "poll": str(e.get("poll") or ""),
            "from_registry": e.get("from_registry")}
     if out["kind"] in ("compute", "hardware"):
         # No es un defecto que el fichero pueda sobreescribir: el registro de BioQL nunca dice si una pipeline
@@ -120,6 +199,14 @@ def problems(e: dict) -> list[str]:
         why.append("route is never callable from Studio (runs code, holds credentials or destroys state)")
     if MODELS.search(p):
         why.append("that is one of BioQL's own language models; this system has one brain, Claude Code")
+    q = e.get("poll") or ""
+    if q:
+        if not q.startswith("/") or "//" in q or ".." in q or "?" in q or "#" in q:
+            why.append("bad poll path")
+        elif "{job_id}" not in q:
+            why.append("a poll path without {job_id} cannot follow anything")
+        elif DENY.search(q):
+            why.append("poll route is never callable from Studio")
     return why
 
 
@@ -145,9 +232,22 @@ def load(file: Path | None = None) -> dict[str, dict]:
             # A file's EMPTY parameter list never erases a default's. A discovery tool that only reads path
             # parameters writes `"required": []`, and merging that over a known schema silently turned
             # `render_2d(smiles=…)` into a route that takes nothing — the entry stayed listed and stopped working.
+            #
+            # Y tampoco la RECORTA cuando no esta vacia. Un DEFAULT se escribe a mano leyendo el handler; el
+            # fichero lo escribe un barrido que ve lo que BioQL declara, que es menos. El 2026-11-24 el fichero
+            # declaraba 7 parametros de `peptide_discovery` y el handler lee 18, asi que `Adapter.check` rechazaba
+            # `mmgbsa` — EL FRENO DE GASTO de esa ruta. El unico modo de llamarla era sin poder apagar lo caro.
+            #
+            # Los opcionales se SUMAN (aceptar de mas no rompe nada: nadie queda obligado a pasarlos). Los
+            # obligatorios los pone el de mano cuando los tiene, porque exigir uno que el handler no exige SI
+            # rompe llamadas buenas: el fichero pedia `indication`, que el handler resuelve con "" por defecto.
             for key in ("required", "optional"):
                 if base.get(key) and not v.get(key):
                     merged[key] = base[key]
+            if base.get("required"):
+                merged["required"] = list(base["required"])
+            if base.get("optional") or v.get("optional"):
+                merged["optional"] = sorted(set(base.get("optional") or []) | set(v.get("optional") or []))
             # A built-in was written by hand; a discovery tool only GUESSES these from a route's Allow header.
             # One such guess turned `smiles_to_3d` from POST/local into GET/status, and a GET carries no body, so
             # the engine answered "No SMILES provided" to a call that carried the SMILES.

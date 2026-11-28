@@ -46,6 +46,14 @@ function noToken() {
 const $ = (id) => document.getElementById(id);
 const txt = (s) => document.createTextNode(s === undefined || s === null ? "" : String(s));
 
+// Un PNG de BioQL llega a veces como base64 pelado y a veces ya como data: URL completa. Antepuesto a ciegas
+// salia `data:image/png;base64,data:image/png;base64,...` y el navegador pintaba el icono de imagen rota
+// (visto en la pasada del 2026-11-21 sobre la molecula 2D de una corrida real).
+function pngSrc(v) {
+  const s = String(v == null ? "" : v);
+  return s.startsWith("data:") ? s : "data:image/png;base64," + s;
+}
+
 function el(tag, cls, text) {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
@@ -258,7 +266,7 @@ async function drawProgress() {
 
     if (r.stages_unavailable) {
       // La corrida sigue viva; lo que no se pudo localizar son sus etapas. Decirlo es el dato.
-      card.appendChild(el("p", "prog-none", "running — sin etapas localizables: " + r.stages_unavailable));
+      card.appendChild(el("p", "prog-none", "running — no stages could be located: " + r.stages_unavailable));
       box.appendChild(card);
       return;
     }
@@ -271,7 +279,7 @@ async function drawProgress() {
       fill.style.width = pct + "%";
       bar.appendChild(fill);
       card.appendChild(bar);
-      card.appendChild(el("div", "prog-count", `${done}/${total} etapas (${pct}%)`));
+      card.appendChild(el("div", "prog-count", `${done}/${total} stages (${pct}%)`));
     }
 
     (r.stages || []).forEach((s) => {
@@ -291,7 +299,7 @@ async function drawProgress() {
     if (r.error) card.appendChild(el("p", "prog-none", String(r.error)));
     // Como se supo que estas etapas son de ESTE trabajo. Los dos ids no estan conectados en
     // BioQL, asi que el emparejamiento se ensena en vez de darse por hecho.
-    if (r.matched_by) card.appendChild(el("div", "prog-why", "emparejado por " + String(r.matched_by)));
+    if (r.matched_by) card.appendChild(el("div", "prog-why", "paired by " + String(r.matched_by)));
     box.appendChild(card);
   });
 }
@@ -476,7 +484,7 @@ function stateLine(box, body, what) {
     if (body.run && body.run.id) head.appendChild(el("span", "hash", body.run.id));
     row.appendChild(head);
     row.appendChild(el("p", "row-why", body.detail ||
-      "corriendo en segundo plano; esta ventana no se queda esperando, y el resultado aparece en Jobs & Recovery."));
+      "running in the background; this window does not wait, and the result appears in Jobs & Recovery."));
     box.appendChild(row);
     return false;
   }
@@ -1364,15 +1372,66 @@ function healthRow(t) {
     mark.textContent = b.state || "no answer";
     const v = b.value || {};
     clear(said);
+    // Un `JSON.stringify` recortado a 220 caracteres no es un resumen: es un volcado partido por la
+    // mitad, y era el ultimo sitio de la interfaz que lo hacia (2026-11-25). Cuando no hay un
+    // `status` ni un `service` que leer, se dicen los campos como frases.
     said.appendChild(txt(b.state === "RESOLVED"
-      ? (v.status || v.service || JSON.stringify(v).slice(0, 220))
+      ? (v.status || v.service || summaryWords(v))
       : (b.detail || b.error || "")));
   };
   go.addEventListener("click", () => row.ask());
   return row;
 }
 
+// The BioQL server this Studio talks to. It is on this page because this is where a person looks for what Studio
+// is connected to, and it shows without opening Advanced. The password is typed here and sent once: the window
+// never reads it back, and the field is emptied after every save.
+async function serverBlock(box) {
+  const st = await api("/api/state");
+  const srv = (st.body && st.body.server) || {};
+  const wrap = el("div", "group pad");
+  wrap.appendChild(el("h3", "sect", "the BioQL server Studio talks to"));
+  const status = srv.local
+    ? "This Mac's own BioQL, on 127.0.0.1."
+    : (srv.problem
+      ? "Not connected: " + srv.problem + "."
+      : "Connected to " + srv.url + (srv.user ? " as " + srv.user : "") + ".");
+  wrap.appendChild(el("p", "empty", status));
+  const url = el("input");
+  url.type = "url"; url.placeholder = "https://your-server"; url.value = srv.local ? "" : (srv.url || "");
+  const user = el("input");
+  user.type = "text"; user.placeholder = "user name"; user.value = srv.user || ""; user.autocomplete = "username";
+  const pass = el("input");
+  pass.type = "password"; pass.autocomplete = "current-password";
+  pass.placeholder = srv.secured ? "password saved: leave blank to keep it" : "password";
+  const msg = el("p", "empty", "");
+  const save = el("button", "board-pick", "Save connection");
+  const local = el("button", "board-pick", "Use this Mac's BioQL");
+  save.addEventListener("click", async () => {
+    const r = await api("/api/server", { url: url.value, user: user.value, password: pass.value });
+    pass.value = "";
+    if (r.code === 200) { clear(box); await drawServers(box); return; }
+    msg.textContent = (r.body && r.body.error) || "could not save the connection";
+  });
+  local.addEventListener("click", async () => {
+    const r = await api("/api/server", { clear: true });
+    if (r.code === 200) { clear(box); await drawServers(box); return; }
+    msg.textContent = (r.body && r.body.error) || "could not change the connection";
+  });
+  const row = el("div", "board-bar");
+  row.appendChild(save);
+  row.appendChild(local);
+  wrap.appendChild(url);
+  wrap.appendChild(user);
+  wrap.appendChild(pass);
+  wrap.appendChild(row);
+  wrap.appendChild(msg);
+  return wrap;
+}
+
 async function drawServers(box) {
+  clear(box);
+  box.appendChild(await serverBlock(box));
   // `area` is BioQL's own label on the entry, straight off its registry. It used to be read through a helper that
   // guessed an area from the path for every section of the old menu; the menu is gone and only this one reader is
   // left, so it reads the field itself and falls back to nothing rather than to a guess.
@@ -1388,7 +1447,6 @@ async function drawServers(box) {
   const uniq = health.filter((t) => (seen.has(t.path) ? false : (seen.add(t.path), true)));
   const first = uniq.filter((t) => PRIMARY_HEALTH.includes(t.name));
   const rest = uniq.filter((t) => !PRIMARY_HEALTH.includes(t.name));
-  clear(box);
 
   const acts = el("div", "board-bar");
   const all = el("button", "board-pick", "Check every route (" + uniq.length + ")");
@@ -1656,7 +1714,7 @@ function loadMolstar() {
     document.head.appendChild(css);
     const s = document.createElement("script");
     s.src = "/vendor/molstar.js";
-    s.onload = () => (window.molstar ? ok(window.molstar) : bad(new Error("Mol* cargó y no se registró")));
+    s.onload = () => (window.molstar ? ok(window.molstar) : bad(new Error("Mol* loaded and did not register")));
     s.onerror = () => bad(new Error("no se pudo cargar /vendor/molstar.js"));
     document.head.appendChild(s);
   });
@@ -1669,7 +1727,7 @@ function load3Dmol() {
   molLoading = new Promise((ok, bad) => {
     const s = document.createElement("script");
     s.src = "/vendor/3Dmol-min.js";
-    s.onload = () => (window.$3Dmol ? ok(window.$3Dmol) : bad(new Error("3Dmol cargó y no se registró")));
+    s.onload = () => (window.$3Dmol ? ok(window.$3Dmol) : bad(new Error("3Dmol loaded and did not register")));
     s.onerror = () => bad(new Error("no se pudo cargar /vendor/3Dmol-min.js"));
     document.head.appendChild(s);
   });
@@ -1690,11 +1748,11 @@ const STRUCT_STYLE = {
   structure: { cartoon: { color: "spectrum" } },
 };
 
-/** El reproductor: fotogramas trazados, con linea de tiempo.
+/** El reproductor: frames trazados, con linea de tiempo.
  *
  * Por que no un GIF, que es lo que devuelve la ruta de BioQL: un GIF se reproduce y punto. No se para en el
- * fotograma 14, no se recorre hacia atras y no se mide. Lo que uno mira de un acercamiento es justamente UN
- * instante — donde entra, donde toca — asi que la pelicula llega como fotogramas y el recorrido es la interfaz.
+ * frame 14, no se recorre hacia atras y no se mide. Lo que uno mira de un acercamiento es justamente UN
+ * instante — donde entra, donde toca — asi que la pelicula llega como frames y el recorrido es la interfaz.
  *
  * Las imagenes son `data:image/png`, que `img-src 'self' data:` ya permite; no hace falta tocar la politica. Se
  * precargan todas antes de dejar recorrer, porque un raspador que parpadea mientras carga es peor que ninguno.
@@ -1702,11 +1760,11 @@ const STRUCT_STYLE = {
 function filmPlayer(box, v) {
   const fig = el("figure", "film");
   const img = el("img", "film-frame");
-  img.alt = "fotograma trazado con PyMOL";
+  img.alt = "frame rendered with PyMOL";
   img.decoding = "sync";
   fig.appendChild(img);
 
-  const src = v.frames.map((f) => "data:image/png;base64," + f);
+  const src = v.frames.map((f) => pngSrc(f));
   const n = src.length;
   let i = 0;
   let timer = null;
@@ -1722,7 +1780,7 @@ function filmPlayer(box, v) {
   time.max = String(n - 1);
   time.step = "1";
   time.value = "0";
-  time.title = "Recorrer los fotogramas (← →)";
+  time.title = "Step through the frames (← →)";
   const count = el("span", "film-count", "1 / " + n);
   bar.appendChild(play);
   bar.appendChild(time);
@@ -1730,16 +1788,16 @@ function filmPlayer(box, v) {
   fig.appendChild(bar);
 
   fig.appendChild(el("figcaption", "fine",
-    `PyMOL ${v.pymol || "?"} · ${n} fotogramas · ${v.per_frame}s cada uno (${v.seconds}s en total) · `
-    + `${v.width}x${v.height} · ${v.has_ligand ? "acercamiento del ligando" : "órbita (sin ligando aparte)"}`));
+    `PyMOL ${v.pymol || "?"} · ${n} frames · ${v.per_frame}s each (${v.seconds}s in total) · `
+    + `${v.width}x${v.height} · ${v.has_ligand ? "ligand close-up" : "orbit (no separate ligand)"}`));
   // El fichero, para enseñárselo a alguien. Si este Python no tiene PIL no hay GIF y se dice por qué: la
   // película sigue entera y recorrible, que es lo que importa.
   if (v.gif_path) {
-    const g = el("p", "fine film-gif", "GIF guardado en " + v.gif_path);
+    const g = el("p", "fine film-gif", "GIF saved at " + v.gif_path);
     g.title = v.gif_path;
     fig.appendChild(g);
   } else if (v.gif_why) {
-    fig.appendChild(el("p", "fine", "sin fichero GIF — " + v.gif_why));
+    fig.appendChild(el("p", "fine", "no GIF file — " + v.gif_why));
   }
 
   const show = (k) => {
@@ -1796,11 +1854,11 @@ function structureNode(b) {
   (b.confidence || []).forEach((c) => {
     if (!c || !isFinite(c.value)) return;
     const n = c.kind === "pLDDT" ? c.value.toFixed(1) : c.value.toFixed(3);
-    const ch = chip(c.kind + " " + n + (c.word ? " · " + c.word : " · escala no declarada"),
+    const ch = chip(c.kind + " " + n + (c.word ? " · " + c.word : " · scale not declared"),
                     c.tone || "neutral");
     ch.classList.add("asis");                   // pLDDT, no "plddt": es el nombre de la métrica
-    ch.title = "BioQL lo trae en " + (c.where || "el resultado")
-             + (c.word ? "" : " — el payload no dice en qué escala, así que va el número desnudo");
+    ch.title = "BioQL lo trae en " + (c.where || "the result")
+             + (c.word ? "" : " — the payload does not say which scale, so the bare number is shown");
     head.appendChild(ch);
   });
   box.appendChild(head);
@@ -1811,17 +1869,17 @@ function structureNode(b) {
   // Mol*: superficies, seleccion, secuencia y medidas. Sustituye la vista rapida en el mismo hueco.
   const big = el("button", "tool", "Mol*");
   big.type = "button";
-  big.title = "Abrir esta estructura en Mol* (superficies, selección, secuencia, medidas)";
+  big.title = "Open this structure in Mol* (surfaces, selection, sequence, measurements)";
   head.appendChild(big);
   const ray = el("button", "tool mol3d-ray", "PyMOL");
   ray.type = "button";
-  ray.title = "Trazar esta estructura con PyMOL (imagen fija, calidad de publicacion)";
+  ray.title = "Render this structure with PyMOL (still image, publication quality)";
   head.appendChild(ray);
-  // La pelicula: el acercamiento, fotograma a fotograma, con linea de tiempo. No es un GIF — un GIF da vueltas y
-  // no se puede parar en el fotograma que interesa, que es justo lo que uno quiere mirar de un acople.
-  const film = el("button", "tool mol3d-film", "Película");
+  // La pelicula: el acercamiento, frame a frame, con linea de tiempo. No es un GIF — un GIF da vueltas y
+  // no se puede parar en el frame que interesa, que es justo lo que uno quiere mirar de un acople.
+  const film = el("button", "tool mol3d-film", "Movie");
   film.type = "button";
-  film.title = "Trazar el acercamiento del ligando con PyMOL y recorrerlo fotograma a fotograma";
+  film.title = "Render the ligand close-up with PyMOL and step through it frame by frame";
   head.appendChild(film);
   const stage = el("div", "mol3d-stage");
   box.appendChild(stage);
@@ -1864,7 +1922,7 @@ function structureNode(b) {
       if (r && r.state === "RESOLVED" && r.value && r.value.png_base64) {
         const f = el("figure", "shot-fig");
         const img = el("img", "shot");
-        img.src = "data:image/png;base64," + r.value.png_base64;
+        img.src = pngSrc(r.value.png_base64);
         img.alt = "estructura trazada con PyMOL";
         f.appendChild(img);
         f.appendChild(el("figcaption", "fine",
@@ -1875,7 +1933,7 @@ function structureNode(b) {
       }
       // ABSENT y UNRESOLVABLE son respuestas distintas y se dicen distintas: "no esta instalado" no es "fallo".
       note.textContent = (r && r.state === "ABSENT" ? "PyMOL: " : "PyMOL no pudo: ")
-        + ((r && r.detail) || "sin respuesta");
+        + ((r && r.detail) || "no answer");
     } catch (e) {
       note.textContent = "PyMOL no pudo: " + String((e && e.message) || e);
     } finally {
@@ -1893,7 +1951,7 @@ function structureNode(b) {
     film.disabled = true;
     const was = film.textContent;
     film.textContent = "trazando…";
-    note.textContent = "PyMOL está trazando los fotogramas (≈1 s cada uno); la ventana sigue viva mientras tanto.";
+    note.textContent = "PyMOL is rendering the frames (≈1 s each); the window stays live meanwhile.";
     try {
       const got = await api("/api/dockfilm", {
         receptor: rec.data, receptor_format: rec.format,
@@ -1908,10 +1966,10 @@ function structureNode(b) {
         return;
       }
       // ABSENT (no hay PyMOL en este Mac) y UNRESOLVABLE (lo hay y no entregó) se dicen distinto, como en render3d.
-      note.textContent = (r && r.state === "ABSENT" ? "PyMOL: " : "la película no se pudo trazar: ")
-        + ((r && r.detail) || "sin respuesta");
+      note.textContent = (r && r.state === "ABSENT" ? "PyMOL: " : "the movie could not be rendered: ")
+        + ((r && r.detail) || "no answer");
     } catch (e) {
-      note.textContent = "la película no se pudo trazar: " + String((e && e.message) || e);
+      note.textContent = "the movie could not be rendered: " + String((e && e.message) || e);
     } finally {
       film.disabled = false;
       film.textContent = was;
@@ -1922,11 +1980,11 @@ function structureNode(b) {
     // A viewer that cannot run is said, and the structure is still shown as what it is: text BioQL wrote. Drawing
     // nothing, or drawing a placeholder molecule, would both be this window inventing an answer.
     stage.remove();
-    note.textContent = "la estructura no se pudo dibujar aquí (" + why + "); va entera en el resultado";
+    note.textContent = "the structure could not be drawn here (" + why + "); it is complete in the result";
     parts.forEach((p) => {
       const lines = String(p.data).split("\n");
       const pre = el("pre", "sdf", lines.slice(0, 6).join("\n")
-        + (lines.length > 6 ? "\n… " + (lines.length - 6) + " línea(s) más" : ""));
+        + (lines.length > 6 ? "\n… " + (lines.length - 6) + " more line(s)" : ""));
       box.appendChild(pre);
     });
   };
@@ -1969,7 +2027,7 @@ function structureNode(b) {
             fn();
             viewer.render();
           } catch (err) {
-            note.textContent = "ese modo no se pudo dibujar: " + String((err && err.message) || err);
+            note.textContent = "that mode could not be drawn: " + String((err && err.message) || err);
           }
         });
         modos.appendChild(btn);
@@ -2003,7 +2061,7 @@ function structureNode(b) {
             }
           }
           if (!resi.size) {
-            note.textContent = "no hay ningún residuo a 8 Å del ligando: no es un complejo acoplado";
+            note.textContent = "no residue within 8 Å of the ligand: this is not a docked complex";
             viewer.zoomTo();
             return;
           }
@@ -2040,13 +2098,13 @@ function structureNode(b) {
           const tocan = [...new Set(pares.slice(0, DIBUJA).map(([a]) => a.resi))];
           if (tocan.length) viewer.setStyle({ model: prot, resi: tocan },
                                             { cartoon: { color: "spectrum" }, stick: { radius: 0.12 } });
-          const corto = pares.length ? " · el más corto " + pares[0][2].toFixed(2) + " Å" : "";
-          note.textContent = `${resi.size} residuo(s) a 8 Å del ligando · `
+          const corto = pares.length ? " · the shortest " + pares[0][2].toFixed(2) + " Å" : "";
+          note.textContent = `${resi.size} residue(s) within 8 Å of the ligand · `
             + (pares.length
                 ? `${pares.length} contacto(s) polar(es) N/O a ≤3,5 Å${corto}`
-                  + (pares.length > DIBUJA ? ` (dibujados los ${DIBUJA} más cortos)` : "")
-                  + " — sin hidrógenos: no son puentes de hidrógeno medidos"
-                : "ningún N/O a 3,5 Å: el ligando entra y no toca nada polar");
+                  + (pares.length > DIBUJA ? ` (the ${DIBUJA} shortest are drawn)` : "")
+                  + " — no hydrogens: these are not measured hydrogen bonds"
+                : "no N/O within 3.5 Å: the ligand sits there and touches nothing polar");
         });
       }
       if (modos.children.length > 1) head.appendChild(modos);
@@ -2088,7 +2146,7 @@ function seriesNode(b) {
   const box = el("div", "chart");
   box.appendChild(el("div", "chart-title", (b.y_label || "series") + " / " + (b.x_label || "x")));
   if (pts.length < 2) {
-    box.appendChild(el("p", "fine", pts.length + " punto(s): hacen falta dos para una línea"));
+    box.appendChild(el("p", "fine", pts.length + " point(s): two are needed for a line"));
     return box;
   }
   const W = 560, H = 210, L = 54, R = 12, T = 12, B = 30;
@@ -2137,7 +2195,7 @@ function galleryNode(b) {
   const box = el("div", "gal");
   const items = b.items || [];
   if (b.count && b.count !== items.length) {
-    box.appendChild(el("p", "fine", items.length + " de " + b.count + " dibujados"));
+    box.appendChild(el("p", "fine", items.length + " de " + b.count + " drawn"));
   }
   items.forEach((it) => {
     const t = el("div", "gal-t");
@@ -2146,20 +2204,20 @@ function galleryNode(b) {
       // `data:` en un <img>: el SVG es una imagen y no puede ejecutar nada. Nunca innerHTML.
       const img = el("img", "gal-img");
       img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(it.svg);
-      img.alt = "estructura de " + (it.label || "la molécula");
+      img.alt = "estructura de " + (it.label || "the molecule");
       img.loading = "lazy";
       slot.appendChild(img);
     } else if (it.png_base64) {
       const img = el("img", "gal-img");
-      img.src = "data:image/png;base64," + it.png_base64;
-      img.alt = "estructura de " + (it.label || "la molécula");
+      img.src = pngSrc(it.png_base64);
+      img.alt = "estructura de " + (it.label || "the molecule");
       img.loading = "lazy";
       slot.appendChild(img);
     } else if (it.smiles) {
-      // Sin dibujo en el resultado: se le pide a BioQL desde el SMILES, igual que en cualquier otro sitio.
+      // Sin dibujo en the result: se le pide a BioQL desde el SMILES, igual que en cualquier otro sitio.
       slot.appendChild(depictionNode(it.smiles));
     } else {
-      slot.appendChild(el("span", "fine", "sin estructura"));
+      slot.appendChild(el("span", "fine", "no structure"));
     }
     t.appendChild(slot);
     t.appendChild(el("div", "gal-n", it.label || "—"));
@@ -2200,7 +2258,7 @@ function depict(smiles) {
         return { svg: r.value.svg };
       }
       // ABSENT y UNRESOLVABLE son respuestas distintas y se dicen distintas, como en todo lo demás.
-      return { why: (r && r.detail) || "BioQL no devolvió un dibujo" };
+      return { why: (r && r.detail) || "BioQL returned no depiction" };
     } catch (e) {
       return { why: String((e && e.message) || e) };
     }
@@ -2213,7 +2271,7 @@ function depict(smiles) {
 function depictionNode(smiles) {
   const fig = el("figure", "depict");
   const slot = el("div", "depict-slot");
-  slot.appendChild(el("span", "fine", "dibujando…"));
+  slot.appendChild(el("span", "fine", "drawing…"));
   fig.appendChild(slot);
   const cap = el("figcaption", "depict-smiles hash", smiles);
   cap.title = smiles;
@@ -2229,15 +2287,15 @@ function depictionNode(smiles) {
       return;
     }
     // Sin dibujo: se dice por qué y se queda la cadena, que es el dato que BioQL sí dio.
-    slot.appendChild(el("span", "fine", "sin dibujo — " + ((got && got.why) || "sin respuesta")));
+    slot.appendChild(el("span", "fine", "no depiction — " + ((got && got.why) || "no answer")));
   });
   return fig;
 }
 
 /** La convergencia de una MD corta. No es una película: `openmm_md_engine` no devuelve coordenadas, devuelve una
- *  MM-GBSA por fotograma. Lo único que esos números pueden contestar es si convergió, y eso es lo que se dibuja.
+ *  MM-GBSA por frame. Lo único que esos números pueden contestar es si convergió, y eso es lo que se dibuja.
  *
- *  Los puntos son los fotogramas; la línea es la MEDIA CORRIENTE, que es la señal de convergencia de verdad (si
+ *  Los puntos son los frames; la línea es la MEDIA CORRIENTE, que es la señal de convergencia de verdad (si
  *  se aplana, hay suficiente muestreo; si sigue derivando, no lo hay). La banda es media ± desviación. Y las
  *  líneas de puntos verticales son las fronteras entre RÉPLICAS INDEPENDIENTES: unirlas en una sola línea de
  *  tiempo diría que la simulación avanzó 30 ps cuando fueron tres de 10 ps que ni se conocen.
@@ -2248,9 +2306,9 @@ function convergeNode(b) {
   const box = el("div", "chart");
   const unit = b.unit || "";
   box.appendChild(el("div", "chart-title",
-    (b.y_label || "ΔG") + (unit ? " (" + unit + ")" : "") + " / " + (b.x_label || "fotograma")));
+    (b.y_label || "ΔG") + (unit ? " (" + unit + ")" : "") + " / " + (b.x_label || "frame")));
   if (pts.length < 2) {
-    box.appendChild(el("p", "fine", pts.length + " fotograma(s): hacen falta dos"));
+    box.appendChild(el("p", "fine", pts.length + " frame(s): two are needed"));
     return box;
   }
   const W = 560, H = 230, L = 58, R = 14, T = 14, B = 34;
@@ -2267,7 +2325,7 @@ function convergeNode(b) {
   const sy = (v) => H - B - ((v - y0) / (y1 - y0)) * (H - T - B);
 
   const svg = svgEl("svg", { class: "chart-svg", viewBox: `0 0 ${W} ${H}`, role: "img",
-    "aria-label": `convergencia de ${pts.length} fotogramas de ${b.y_label || "ΔG"}` });
+    "aria-label": `convergencia de ${pts.length} frames de ${b.y_label || "ΔG"}` });
 
   if (hasBand) {
     svg.appendChild(svgEl("rect", { class: "ch-band", x: L, y: sy(b.mean + b.std),
@@ -2299,11 +2357,11 @@ function convergeNode(b) {
   }
   box.appendChild(svg);
 
-  const bits = [`${pts.length} fotogramas`];
-  if (hasBand) bits.push(`media ${fmtNum(b.mean)} ± ${fmtNum(b.std)} ${unit}`.trim());
-  if ((b.boundaries || []).length) bits.push(`${b.boundaries.length + 1} réplicas (líneas de puntos)`);
-  if (isFinite(b.frame_interval_ps)) bits.push(`1 fotograma cada ${fmtNum(b.frame_interval_ps)} ps`);
-  bits.push("la línea es la media corriente: si se aplana, convergió");
+  const bits = [`${pts.length} frames`];
+  if (hasBand) bits.push(`mean ${fmtNum(b.mean)} ± ${fmtNum(b.std)} ${unit}`.trim());
+  if ((b.boundaries || []).length) bits.push(`${b.boundaries.length + 1} replicas (dotted lines)`);
+  if (isFinite(b.frame_interval_ps)) bits.push(`1 frame every ${fmtNum(b.frame_interval_ps)} ps`);
+  bits.push("the line is the running mean: if it flattens, it converged");
   box.appendChild(el("p", "fine", bits.join(" · ")));
   return box;
 }
@@ -2317,7 +2375,7 @@ function radarNode(b) {
   const box = el("div", "chart");
   box.appendChild(el("div", "chart-title", "ADMET · " + (b.source || "radar_summary")));
   if (axes.length < 3) {
-    box.appendChild(el("p", "fine", axes.length + " eje(s): un radar necesita tres"));
+    box.appendChild(el("p", "fine", axes.length + " axis/axes: a radar needs three"));
     return box;
   }
   const S = 320, c = S / 2, R = c - 54, max = b.max || 1;
@@ -2359,7 +2417,7 @@ function radarNode(b) {
   });
   box.appendChild(svg);
   const sin = axes.filter((a) => a.value === null || a.value === undefined).map((a) => a.label);
-  if (sin.length) box.appendChild(el("p", "fine", "sin medir: " + sin.join(", ")));
+  if (sin.length) box.appendChild(el("p", "fine", "not measured: " + sin.join(", ")));
   return box;
 }
 
@@ -2368,7 +2426,13 @@ function radarNode(b) {
 function barsNode(rows, title) {
   const all = rows.filter((r) => typeof r.value === "number" && isFinite(r.value));
   if (all.length < 2) return null;
-  // Un tope: 290 barras en una tarjeta (medido con el resultado real de anticuerpos) no es un grafico, es una
+  // Un eje comun solo significa algo entre cantidades COMPARABLES. Con the result real del peptido este
+  // grafico ponia una energia de -18.9, una profundidad de 593 y una fraccion de 0.001 en la misma escala: la
+  // barra mas larga era la magnitud mas grande, no el valor mas importante. Si las medidas vienen de ramas
+  // distintas dthe result no son comparables y no se dibuja ninguna barra; la lista de medidas las tiene.
+  const branches = new Set(all.map((r) => factKey(r.label).branch));
+  if (branches.size > 1) return null;
+  // Un tope: 290 barras en una tarjeta (medido con the result real de anticuerpos) no es un grafico, es una
   // pared. Se dibujan las primeras y se dice cuantas quedan, que siguen enteras arriba en la lista de medidas.
   const MAX_BARS = 24;
   const num = all.slice(0, MAX_BARS);
@@ -2383,7 +2447,7 @@ function barsNode(rows, title) {
     const y = i * rowH + 6;
     const w = (Math.abs(r.value) / hi) * (W - L - R);
     const lab = svgEl("text", { class: "ch-tick", x: L - 8, y: y + 11, "text-anchor": "end" });
-    lab.textContent = String(r.label).slice(0, 30);
+    lab.textContent = factKey(r.label).key.slice(0, 30);
     svg.appendChild(lab);
     svg.appendChild(svgEl("rect", { class: "ch-bar" + (r.value < 0 ? " neg" : ""), x: L, y: y, width: Math.max(1, w), height: rowH - 8, rx: 2 }));
     const v = svgEl("text", { class: "ch-tick", x: L + w + 6, y: y + 11 });
@@ -2399,6 +2463,143 @@ const SEEDS = ["Is the engine up and what did it actually run?",
                "ADMET on paracetamol, and tell me if the label matches the execution",
                "Design a therapeutic peptide — start by telling me which routes you have",
                "Show me the findings the verifier recorded today"];
+
+// ------------------------------------------------------------------ leer una corrida como una conversacion
+//
+// Lo que esta ventana dibujaba era la forma del JSON con mejor tipografia: el nombre de la ruta con sus
+// argumentos en bruto, y detras una reja de cuarenta medidas sueltas con la ruta de puntos por etiqueta. Quien
+// mira una corrida quiere ver QUE se esta haciendo, en palabras, y the result que llega. Nada se oculta: lo
+// que no cabe en la primera lectura espera detras de un boton que dice cuantas cosas son, y el registro firmado
+// las tiene todas igual.
+
+// `api_protein_stability` -> `protein stability`. El nombre de una ruta es una accion; se lee como tal.
+function toolWords(name) {
+  return String(name || "").replace(/^mcp__bioql__/, "").replace(/^api_/, "").replace(/_/g, " ");
+}
+
+// `{"gene":"GLP1R"}` -> `GLP1R`. Un objeto entero en JSON dentro de una linea de chat es justo el defecto que
+// se esta corrigiendo. Un valor que es a su vez un objeto se nombra por su clave, no se despliega.
+function argWords(args) {
+  if (!args || typeof args !== "object") return "";
+  const out = [];
+  for (const k of Object.keys(args)) {
+    const v = args[k];
+    if (v === null || v === undefined || v === "" || k.charAt(0) === "_") continue;
+    if (typeof v === "object") { out.push(k); } else {
+      const t = String(v);
+      out.push(t.length > 36 ? t.slice(0, 36) + "\u2026" : t);
+    }
+    if (out.length >= 3) break;
+  }
+  return out.join(" \u00b7 ");
+}
+
+// `qaoa_core.exact_optimum_energy` se lee en dos piezas: la rama en pequeño y la medida en grande. La etiqueta
+// con puntos era la forma del arbol asomando por la ventana.
+// Un objeto pequeno dicho en palabras, para una linea de estado. No sustituye a una tarjeta: es
+// para la fila de un chequeo, donde solo cabe una frase. Los nombres se leen igual que en las
+// tarjetas (guiones bajos fuera) y un valor vacio se nombra como vacio en vez de salir como "null".
+function summaryWords(v) {
+  if (v === null || v === undefined) return "no answer";
+  if (typeof v !== "object") return String(v);
+  const es = Object.entries(v).filter(([k]) => !/^_/.test(k));
+  if (!es.length) return "answered with nothing in it";
+  return es.slice(0, 4).map(([k, val]) => {
+    const n = String(k).replace(/_/g, " ");
+    if (val === null || val === undefined) return n + " not given";
+    if (Array.isArray(val)) return val.length + " " + n;
+    if (typeof val === "object") return n;
+    if (typeof val === "boolean") return (val ? "" : "no ") + n;
+    return n + " " + val;
+  }).join(" \u00b7 ") + (es.length > 4 ? " \u00b7 and " + (es.length - 4) + " more" : "");
+}
+
+// Datos o prosa. Se mira el CONTENIDO, no la longitud: una explicacion de ocho lineas sigue siendo
+// una explicacion, y un PDB de dos sigue siendo un PDB. Lo que va a monoespaciada es lo que una
+// persona no lee como frases — estructuras, JSON, tablas de numeros sin palabras.
+function looksLikeData(s) {
+  const t = String(s || "").trim();
+  if (!t) return false;
+  if (/^[[{]/.test(t)) return true;                       // JSON
+  if (/^(ATOM|HETATM|HEADER|COMPND|MODEL)\s/m.test(t)) return true;   // PDB
+  if (/\$\$\$\$|^M  END$|^\s*\d+\s+\d+\s+V[23]0{3}/m.test(t)) return true;  // SDF/MOL
+  if (/^>[^\n]*\n[ACDEFGHIKLMNPQRSTVWY\n]{40,}$/i.test(t)) return true;         // FASTA
+  const lineas = t.split("\n").filter((l) => l.trim());
+  if (lineas.length >= 3) {
+    // Lineas sin espacios, o solo numeros separados: una tabla, no una frase.
+    const sinPalabras = lineas.filter((l) => !/ /.test(l.trim()) || !/[a-z]{3}/i.test(l)).length;
+    if (sinPalabras / lineas.length > 0.6) return true;
+  }
+  return false;
+}
+
+// La etiqueta llega ya escrita para leerse ("Domain scores \u00b7 activity"); el servidor la compone con
+// " \u00b7 " desde el 2026-11-25, cuando la etiqueta ERA la ruta con puntos y the result se leia como JSON.
+// El punto se sigue aceptando: una tarjeta guardada antes de ese cambio debe seguir dibujandose igual.
+function factKey(label) {
+  const s = String(label || "");
+  const parts = s.includes(" \u00b7 ") ? s.split(" \u00b7 ") : s.split(".");
+  const key = (parts.pop() || "").replace(/_/g, " ");
+  return { branch: parts.join(" \u00b7 ").replace(/_/g, " "), key: key };
+}
+
+// Lo que no entra en la primera lectura. `hidden` son nodos ya drawn y ocultos: se enseñan sin volver a
+// pedir nada, y el boton dice cuantos son antes de abrirlos.
+function moreToggle(host, hidden, words) {
+  if (!hidden.length) return;
+  const b = el("button", "more", words);
+  b.type = "button";
+  let open = false;
+  b.addEventListener("click", () => {
+    open = !open;
+    hidden.forEach((n) => { n.hidden = !open; });
+    b.textContent = open ? "show less" : words;
+  });
+  host.appendChild(b);
+}
+
+// Una etapa que ya termino deja de latir y dice como acabo. Sin esto todo lo hecho sigue pareciendo en curso,
+// que es la otra mitad de "no se ve a los agentes trabajando".
+function closeStep(turn, card) {
+  const d = turn && turn.open;
+  if (!d) return;
+  d.classList.remove("running");
+  const v = String((card && (card.verdict || card.state)) || "");
+  d.classList.add(/contradict|fail|unresolv|refus|absent/i.test(v) ? "bad" : "ok");
+  if (turn.began) {
+    const s = (Date.now() - turn.began) / 1000;
+    const t = d.querySelector(".step-t");
+    if (t) t.textContent = s >= 1 ? s.toFixed(1) + "s" : "";
+  }
+  turn.open = null;
+}
+
+// Una celda que lleva dentro un JSON entero es la forma cruda asomando en mitad de una tabla. Se dice de que
+// es y cuantos elementos tiene; el valor completo sigue en el registro firmado.
+function cellWords(c) {
+  if (typeof c !== "string") return c;
+  const t = c.trim();
+  if (t.charAt(0) !== "[" && t.charAt(0) !== "{") return c;
+  try {
+    const v = JSON.parse(t);
+    if (Array.isArray(v)) return v.length + " item(s)";
+    if (v && typeof v === "object") return Object.keys(v).length + " field(s)";
+  } catch (e) {
+    // El motor ya lo entrego RECORTADO ("… (+113 characters)"), asi que no se puede contar entero. Se lee lo
+    // que esta completo y se dice como cota inferior: "4+ item(s)" es cierto, "4 item(s)" seria mentira.
+    const k = t.lastIndexOf("}");
+    if (k > 0 && t.charAt(0) === "[") {
+      try {
+        const v2 = JSON.parse(t.slice(0, k + 1) + "]");
+        if (Array.isArray(v2) && v2.length) return v2.length + "+ item(s)";
+      } catch (e2) { /* tampoco: se deja como vino */ }
+    }
+  }
+  return c;
+}
+
+const FACTS_SHOWN = 8;     // una lectura, no un volcado
+const ROWS_SHOWN = 8;      // lo mismo para una tabla
 
 function cardNode(card) {
   // A fan-out: several independent calls that ran AT THE SAME TIME. One card each, under a head that counts the
@@ -2425,34 +2626,72 @@ function cardNode(card) {
 
   const body = el("div", "card-body");
   (card.blocks || []).forEach((b) => {
-    if (b.type === "facts") {
+    if (b.type === "headline") {
+      // El numero que contesta la pregunta, arriba y grande.
+      //
+      // Medido el 2026-11-25 en un docking real de erlotinib sobre 1M17: la afinidad —-9,158 kcal/mol— salia
+      // DENTRO de un volcado de PDBQT, en el septimo bloque, detras de cuatro ausencias y de los parametros
+      // de configuracion. El dato estaba; lo que no habia era un sitio donde mirarlo.
+      //
+      // No lleva color de acento ni chip a proposito: el tamano ya es la jerarquia, y un acento mas seria
+      // decorar un numero que no necesita ayuda. Lo que si lleva es la UNIDAD, la DIRECCION (mas bajo es
+      // mejor) y, al pasar el raton, la ruta exacta de donde sale. Un numero grande sin unidad ni
+      // procedencia es justo lo que un revisor no se cree.
+      const hl = el("div", "headline");
+      const hv = el("div", "hl-v");
+      hv.appendChild(txt(b.value));
+      if (b.unit) hv.appendChild(el("span", "hl-u", b.unit));
+      hl.appendChild(hv);
+      const meta = [b.what, b.context, b.direction].filter(Boolean).join(" \u00b7 ");
+      if (meta) hl.appendChild(el("div", "hl-m", meta));
+      if (b.path) hl.title = b.path;
+      body.appendChild(hl);
+    } else if (b.type === "facts") {
+      const rows = b.rows || [];
       const g = el("div", "facts");
-      (b.rows || []).forEach((r) => {
+      const hid = [];
+      rows.forEach((r, i) => {
         const f = el("div", "fact" + (r.absent ? " absent" : ""));
-        f.appendChild(el("div", "fact-k", r.label));
+        // La ruta exacta del campo, al pasar el raton. La regla de la casa es que se vea DE DONDE
+        // sale un numero; una etiqueta legible no es excusa para perderla, solo para no gritarla.
+        if (r.path) f.title = r.path;
+        const nm = factKey(r.label);
+        if (nm.branch) f.appendChild(el("div", "fact-br", nm.branch));
+        f.appendChild(el("div", "fact-k", nm.key));
         const v = el("div", "fact-v");
         v.appendChild(txt(r.value === null || r.value === undefined ? (r.note || "not computed") : r.value));
         if (r.unit) v.appendChild(el("span", "unit", r.unit));
         f.appendChild(v);
+        if (i >= FACTS_SHOWN) { f.hidden = true; hid.push(f); }
         g.appendChild(f);
       });
       body.appendChild(g);
-      const bars = barsNode((b.rows || []).filter((r) => !r.absent), b.title || "medidas");
+      moreToggle(body, hid, hid.length + " more measurement(s)");
+      const bars = barsNode(rows.filter((r) => !r.absent), b.title || "medidas");
       if (bars) body.appendChild(bars);
     } else if (b.type === "table") {
+      // Sin titulo, tres tablas seguidas de columnas `sign / source / target` son indistinguibles.
+      if (b.label) {
+        const h = el("div", "blk-h", b.label);
+        if (b.path) h.title = b.path;
+        body.appendChild(h);
+      }
       const t = el("table", "grid"), hr = el("tr");
       (b.columns || []).forEach((c) => hr.appendChild(el("th", null, c)));
       t.appendChild(hr);
-      (b.rows || []).slice(0, 60).forEach((row) => {
+      const hidR = [];
+      (b.rows || []).slice(0, 60).forEach((row, i) => {
         const tr = el("tr");
-        row.forEach((c) => tr.appendChild(el("td", null, c === null ? "—" : c)));
+        row.forEach((c) => { const w = cellWords(c); tr.appendChild(el("td", null, w === null || w === undefined ? "\u2014" : w)); });
+        if (i >= ROWS_SHOWN) { tr.hidden = true; hidR.push(tr); }
         t.appendChild(tr);
       });
       body.appendChild(t);
+      moreToggle(body, hidR, hidR.length + " more row(s)");
     } else if (b.type === "molecule2d") {
       if (b.png_base64) {
         const img = el("img", "shot");
-        img.src = "data:image/png;base64," + b.png_base64;
+        img.src = pngSrc(b.png_base64);
         img.alt = b.smiles || "molecule";
         body.appendChild(img);
       } else if (b.smiles) {
@@ -2477,7 +2716,17 @@ function cardNode(card) {
       // seria la tarjeta prefiriendose a si misma antes que al motor.
       const f = el("figure", "shot-fig");
       const img = el("img", "shot");
-      img.src = "data:image/png;base64," + b.png_base64;
+      // Un SVG viaja como texto y NO pasa por `pngSrc`, que antepone la cabecera de PNG. Se codifica como
+      // data: URL de image/svg+xml, que es lo que es. Nunca llegan los dos campos a la vez.
+      if (b.svg) {
+        try {
+          img.src = "data:image/svg+xml;base64," + btoa(unescape(encodeURIComponent(b.svg)));
+        } catch (e) {
+          img.src = "data:image/svg+xml;utf8," + encodeURIComponent(b.svg);
+        }
+      } else {
+        img.src = pngSrc(b.png_base64);
+      }
       img.alt = b.title || "grafico";
       img.loading = "lazy";
       f.appendChild(img);
@@ -2493,7 +2742,7 @@ function cardNode(card) {
       body.appendChild(s);
       (b.issues || []).forEach((i) => body.appendChild(el("p", "stat-i", i)));
       if (b.issues_total > (b.issues || []).length) {
-        body.appendChild(el("p", "fine", (b.issues_total - b.issues.length) + " mas no mostradas"));
+        body.appendChild(el("p", "fine", (b.issues_total - b.issues.length) + " more, not shown"));
       }
     } else if (b.type === "gates") {
       // Una puerta sin su razon pierde justo la mitad que dice lo que vale la afirmacion.
@@ -2502,20 +2751,41 @@ function cardNode(card) {
         const row = el("div", "gate" + (r.open ? " on" : ""));
         row.appendChild(icon(r.open ? "check" : "tabx", "ic gate-i"));
         row.appendChild(el("div", "gate-k", r.label));
-        row.appendChild(el("div", "gate-w", r.why || (r.open ? "sin razon declarada" : "sin razon declarada")));
+        row.appendChild(el("div", "gate-w", r.why || (r.open ? "no reason declared" : "no reason declared")));
         g.appendChild(row);
       });
       body.appendChild(g);
     } else if (b.type === "absent") {
       // Un hueco con `gap: "entrada"` NO es un punto final: BioQL sabe calcularlo y le falta un dato, y dice
       // cuál. Se dibuja distinto del que no tiene modelo, porque uno se puede cerrar y el otro no.
+      // `nmr_spectrum.de_novo_structure_prediction.error` es la ruta del arbol, no algo que alguien lea. Se
+      // nombra en palabras, igual que una medida.
+      const nmG = factKey(b.what || "this");
       const p = el("p", "absent-block" + (b.gap ? " gap-" + b.gap : ""),
-                   (b.what || "this") + " — " + (b.why || "not computed"));
+                   (nmG.branch ? nmG.branch + " \u00b7 " : "") + nmG.key + " \u2014 " + (b.why || "not computed"));
       if (b.fix) {
-        const f = el("span", "gap-fix", " · falta: " + b.fix);
+        const f = el("span", "gap-fix", " \u00b7 missing: " + b.fix);
         p.appendChild(f);
       }
       body.appendChild(p);
+      // Diecinueve bloques diciendo "esto no estaba" ocupaban mas que the result, asi que ahora llegan
+      // juntos en `items`. Se enseñan plegados: la informacion es la misma y el sitio que ocupa no.
+      if (Array.isArray(b.items) && b.items.length) {
+        const ul = el("div", "absent-items");
+        b.items.forEach((it) => {
+          const q = typeof it === "string" ? it : (it && it.what) || "?";
+          const why = typeof it === "string" ? "" : (it && it.why) || "";
+          const nm = factKey(String(q));
+          const sp = el("span", "absent-item",
+                        (nm.branch ? nm.branch + " \u00b7 " : "") + nm.key);
+          // El motivo de CADA campo, al pasar el raton: plegar no es tirar.
+          if (why) sp.title = why;
+          ul.appendChild(sp);
+        });
+        ul.hidden = true;
+        body.appendChild(ul);
+        moreToggle(body, [ul], b.items.length + (b.more ? " + " + b.more : "") + " field(s) with no value");
+      }
     } else if (b.type === "contributed") {
       // Un valor que BioQL no calcula, dentro de la MISMA respuesta: se dibuja con las clases de una fila de
       // datos cualquiera, y lo unico que lleva debajo es su fuente.
@@ -2545,8 +2815,30 @@ function cardNode(card) {
       body.appendChild(d);
     } else if (b.text) {
       const t = String(b.text);
-      const cut = t.length > 600;
-      body.appendChild(el("pre", "sdf", cut ? t.slice(0, 600) + "\n… " + (t.length - 600) + " more character(s)" : t));
+      // Una frase escrita para leerse NO es un bloque de datos. `honesty`, `narrative` y la mision salian en
+      // monoespaciada y con barra de scroll horizontal, que es como se enseña un volcado, no una explicacion.
+      // Prosa o datos. La condicion era "tres lineas o menos", y por eso una explicacion larga de
+      // BioQL —que es prosa— caia en <pre class="sdf">, monoespaciada, y se leia como un volcado
+      // aunque fuese una frase. El numero de lineas no distingue una cosa de la otra; el contenido
+      // si. Un SDF, un PDB o un JSON se quedan en `sdf`, que es para lo que SI son datos.
+      if (!looksLikeData(t)) {
+        // El separador es " \u00b7 " desde el 2026-11-25. La clase de caracteres anterior no lo
+        // incluia, asi que NINGUNA etiqueta nueva encajaba y la linea entera salia como un parrafo
+        // sin su titulillo.
+        const m = t.match(/^([a-z0-9_.\u00b7 ]{3,60}): ([\s\S]+)$/i);
+        const w = el("div", "prose");
+        if (m) {
+          w.appendChild(el("div", "prose-k", factKey(m[1]).key || m[1]));
+          w.appendChild(el("p", null, m[2]));
+        } else {
+          w.appendChild(el("p", null, t));
+        }
+        if (b.path) w.title = b.path;
+        body.appendChild(w);
+      } else {
+        const cut = t.length > 600;
+        body.appendChild(el("pre", "sdf", cut ? t.slice(0, 600) + "\n… " + (t.length - 600) + " more character(s)" : t));
+      }
     }
   });
   box.appendChild(body);
@@ -2571,11 +2863,18 @@ function beat(host, e, turn) {
   else if (e.type === "tool") {
     const name = String(e.name || "").replace(/^mcp__bioql__/, "");
     if (turn && !turn.tools.includes(name)) turn.tools.push(name);
-    const d = el("div", "beat beat-tool");
-    d.appendChild(txt(name));
-    d.appendChild(el("span", "args", JSON.stringify(e.args || {}).slice(0, 90)));
+    const d = el("div", "step running");
+    d.appendChild(el("span", "step-dot"));
+    d.appendChild(el("span", "step-n", toolWords(name)));
+    const a = argWords(e.args);
+    if (a) d.appendChild(el("span", "step-a", a));
+    d.appendChild(el("span", "step-t", ""));
     host.appendChild(d);
-  } else if (e.type === "tool_result" && e.card) host.appendChild(cardNode(e.card));
+    if (turn) { turn.open = d; turn.began = Date.now(); }
+  } else if (e.type === "tool_result" && e.card) {
+    closeStep(turn, e.card);
+    host.appendChild(cardNode(e.card));
+  }
   else if (e.type === "fail") host.appendChild(el("div", "beat beat-fail", e.text));
   else if (e.type === "raw") host.appendChild(el("div", "beat fine", e.text));
 }
@@ -2593,10 +2892,21 @@ async function send(text) {
   const node = el("div", "turn");
   node.appendChild(el("div", "said", text));
   const host = el("div", "beats");
+  // El indicador NO se va con el primer evento: se queda al final, debajo de lo ya hecho, mientras algo siga en
+  // vuelo. Quitarlo en cuanto llegaba la primera linea es lo que hacia que una corrida de minutos pareciera
+  // muerta — nada latia y no se sabia si quedaba trabajo.
   const wait = el("div", "thinking");
   wait.appendChild(el("i")); wait.appendChild(el("i")); wait.appendChild(el("i"));
-  wait.appendChild(txt("working the engine"));
+  const waitWord = el("span", "think-w", "reading the engine");
+  wait.appendChild(waitWord);
+  const waitClock = el("span", "think-t", "");
+  wait.appendChild(waitClock);
   host.appendChild(wait);
+  const t0 = Date.now();
+  const tick = setInterval(() => {
+    const s = Math.round((Date.now() - t0) / 1000);
+    waitClock.textContent = s >= 1 ? (s < 60 ? s + "s" : Math.floor(s / 60) + "m " + (s % 60) + "s") : "";
+  }, 1000);
   node.appendChild(host);
   lines.appendChild(node);
   scroll.scrollTop = scroll.scrollHeight;
@@ -2605,6 +2915,7 @@ async function send(text) {
 
   const started = await api("/api/chat", { text });
   if (started.code !== 200) {
+    clearInterval(tick);
     wait.remove();
     host.appendChild(el("div", "beat beat-fail", started.body.error || "the brain did not start"));
     asking = false; $("ask-go").disabled = false; ring("idle");
@@ -2614,11 +2925,19 @@ async function send(text) {
   while (!done) {
     await new Promise((r) => setTimeout(r, 700));
     const { body } = await api(`/api/chat?id=${encodeURIComponent(started.body.id)}&since=${since}`);
-    (body.events || []).forEach((e) => { wait.remove(); beat(host, e, turn); });
+    (body.events || []).forEach((e) => { beat(host, e, turn); });
+    // Siempre al final: lo que falta va DEBAJO de lo ya hecho, nunca encima.
+    if (!done) {
+      host.appendChild(wait);
+      waitWord.textContent = turn.open ? "running " + (turn.open.querySelector(".step-n") || {}).textContent
+                                       : (turn.tools.length ? "reading the result" : "reading the engine");
+    }
     since = body.next !== undefined ? body.next : since;
     done = body.state === "done";
     scroll.scrollTop = scroll.scrollHeight;
   }
+  clearInterval(tick);
+  closeStep(turn, null);
   wait.remove();
   asking = false;
   $("ask-go").disabled = !$("ask-in").value.trim();

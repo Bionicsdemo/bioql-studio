@@ -27,7 +27,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
-from . import NAME, VERSION, bioql_url
+from . import NAME, VERSION, connection_signature, resolve_server
 from . import allowlist as al
 from . import ledger
 from . import stages
@@ -39,6 +39,48 @@ MAX_BODY = 64 * 1024 * 1024
 RUNNING = {"accepted", "queued", "pending", "submitted", "running", "started", "in_progress", "processing"}
 DONE = {"completed", "complete", "done", "success", "succeeded", "finished"}
 FAILED = {"failed", "error", "errored", "cancelled", "canceled", "timeout", "timed_out"}
+# Un trabajo ACEPTADO y nada mas. Es un subconjunto de RUNNING a proposito: lo que lo hace un acuse no es
+# que siga corriendo, sino que la respuesta no trae ciencia ninguna, solo un id al que volver.
+RECEIPT = {"submitted", "accepted", "queued", "pending"}
+
+
+def nested_job(value: Any) -> str | None:
+    """El id del trabajo que un acuse ANUNCIA, o None si lo que hay ya es el resultado.
+
+    Dos rutas de docking contestan 202 con `{job_id, status: "submitted"}` y guardan el trabajo en un
+    registro propio (`_docking_jobs`), que no es el de `/api/pipeline/job/<id>`. Y como entran por el
+    remitente asincrono de BioQL, el trabajo EXTERIOR -- el que solo envuelve el POST -- se da por
+    terminado en cuanto el POST contesta, dejando el acuse dentro de `result.body` como TEXTO.
+
+    Medido el 2026-11-24: un docking real de erlotinib en 1M17 sobre el VM devolvia 9 poses y
+    -8,663 kcal/mol, y la app entregaba el acuse marcado RESOLVED. El resultado estaba ahi y no habia
+    forma de llegar a el. Por eso se busca en profundidad: el acuse puede venir desnudo o envuelto.
+
+    Se devuelve el mas PROFUNDO que se encuentre. El exterior nunca compite -- su estado ya es
+    `completed`, que no es un acuse -- pero si algun dia lo fuera, el que importa es el de dentro.
+    """
+    found: list[str] = []
+
+    def look(o: Any, depth: int = 0) -> None:
+        if depth > 4:
+            return
+        if isinstance(o, (str, bytes)):
+            try:
+                o = json.loads(o)
+            except (ValueError, TypeError):
+                return
+        if not isinstance(o, dict):
+            return
+        jid = o.get("job_id") or o.get("jobId") or o.get("id")
+        state = str(o.get("status") or o.get("state") or "").lower()
+        if isinstance(jid, str) and state in RECEIPT:
+            found.append(jid)
+        for k in ("result", "body", "data", "payload"):
+            if k in o:
+                look(o[k], depth + 1)
+
+    look(value)
+    return found[-1] if found else None
 # `real_qpu` and `backend` are BioQL's own parameter names, read from its live registry (2026-11-19); the rest are
 # spellings guarded against in advance. A name this set misses is caught by the kind: every `compute` entry asks.
 HARDWARE_KEYS = {"real_qpu", "use_real_hardware", "real_hardware", "hardware", "use_hardware", "qpu", "use_qpu",
@@ -51,8 +93,15 @@ class Refused(PermissionError):
     """Studio will not make this call. Not a fact about BioQL: a rule of Studio."""
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is never followed. urllib would copy the Authorization header to wherever it points."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):      # noqa: D401
+        return None
+
+
 def _opener() -> urllib.request.OpenerDirector:
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}))     # never through a proxy: localhost only
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())     # never through a proxy
 
 
 def wants_hardware(args: dict, depth: int = 0) -> bool:
@@ -112,14 +161,63 @@ def provenance(body: Any, limit: int = 8) -> dict:
             "ibm_job_ids": jobs, "quantum_backends": backends}
 
 
+# El prefijo que pone el cliente MCP, quitado. Es una funcion de MODULO y no solo un metodo de `Adapter` a
+# proposito: `tests/test_fanout.py` sustituye `mcp_server.Adapter` por una lambda que devuelve un adaptador ya
+# construido, asi que llamar a `Adapter.sin_prefijo` desde ahi reventaba con AttributeError —la lambda no tiene
+# metodos— y el error salia como "KeyError: 'result'" tres capas mas arriba. Una utilidad que no necesita la
+# instancia no debe colgar de algo que una prueba puede reemplazar.
+_PREFIJO_MCP = re.compile(r"^mcp__[A-Za-z0-9][A-Za-z0-9_.-]*__(?P<tool>.+)$")
+
+
+def sin_prefijo(name: str) -> str:
+    """El nombre sin el namespace del cliente, exista o no en el allowlist de BioQL.
+
+    `Adapter._resolve` solo lo quita cuando lo que queda ES una entrada de BioQL, asi que las ocho
+    herramientas propias de Studio llegaban con el prefijo puesto y volvian como
+    "'mcp__bioql__studio_record' is not in Studio's allowlist": Studio rechazando lo suyo con un mensaje que
+    manda a mirar el sitio equivocado.
+    """
+    m = _PREFIJO_MCP.match(name or "")
+    return m.group("tool") if m else name
+
+
 class Adapter:
     def __init__(self, base: str | None = None, entries: dict[str, dict] | None = None,
                  opener: Callable | None = None, poll_every: float = 5.0, log: bool = True) -> None:
-        self.base = (base or bioql_url()).rstrip("/")
+        self._fijada = bool(base)      # una direccion dada por el llamador es suya: no se relee nunca
+        if base:
+            self._base, self._auth, self._problem = base.rstrip("/"), None, None
+            self._firma = None
+        else:
+            self._base, self._auth, self._problem = resolve_server()
+            self._firma = connection_signature()
         self.entries = entries if entries is not None else al.load()
         self.open = (opener or _opener()).open
         self.poll_every = poll_every
         self.log = log
+
+    # El servidor guardado se vuelve a leer cuando cambia en disco, no una sola vez al arrancar.
+    #
+    # Por que es una propiedad y no una llamada al empezar: el servidor MCP construye UN Adapter en `main()` y
+    # lo usa durante toda la vida del proceso, que son dias. El 2026-11-21 arranco sin conexion guardada, asi
+    # que resolvio este Mac; el 2026-11-23 se guardo `https://bioql.bio`. Durante los dos dias siguientes la
+    # ventana de Studio hablaba con el servidor y las herramientas hablaban con este Mac —dos motores con
+    # codigo distinto contestando la misma pregunta, y ninguna senal de que fueran dos—. Leer la direccion en
+    # el momento de usarla es lo unico que no se puede olvidar en un sitio nuevo.
+    @property
+    def base(self) -> str:
+        self._refrescar()
+        return self._base
+
+    def _refrescar(self) -> None:
+        """Si la conexion guardada cambio, resolverla otra vez. Dos `stat` cuando no cambio."""
+        if self._fijada:
+            return
+        firma = connection_signature()
+        if firma == self._firma:
+            return
+        self._base, self._auth, self._problem = resolve_server()
+        self._firma = firma
 
     # ------------------------------------------------------------------ what may be called
     def tools(self) -> list[dict]:
@@ -136,6 +234,10 @@ class Adapter:
     # only STRIPPED — never rewritten into something else. If the bare name is not in the allowlist either, the
     # refusal names the original, because a refusal that quietly renames what was asked for is worse than the bug.
     MCP_PREFIX = re.compile(r"^mcp__[A-Za-z0-9][A-Za-z0-9_.-]*__(?P<tool>.+)$")
+
+    @classmethod
+    def sin_prefijo(cls, name: str) -> str:      # alias; la implementacion es la funcion de modulo
+        return sin_prefijo(name)
 
     def _resolve(self, name: str) -> str:
         """The allowlist key for what the caller asked for, taking the client's namespace off if it is there."""
@@ -187,7 +289,13 @@ class Adapter:
         if not isinstance(args, dict):
             raise Refused("arguments must be an object")
         params = set(al.PARAM.findall(e["path"]))
-        allowed = set(e["required"]) | set(e["optional"]) | params
+        # `params_seen` son los nombres que el HANDLER de BioQL lee, sacados de su propio codigo. No entran en
+        # `required` -- una lectura en el codigo no es una declaracion, y marcar obligatorio algo que no lo es
+        # rompe llamadas buenas -- pero rechazarlos es peor: son, por construccion, argumentos que la ruta USA.
+        # Medido el 2026-11-24: 25 entradas con esquema declarado leen nombres que no declaran, y en el caso de
+        # `peptide_discovery` el nombre rechazado era `mmgbsa`, el freno de gasto. Aceptar de mas no obliga a
+        # nadie a nada; rechazar de mas deja una ruta cara sin su interruptor.
+        allowed = set(e["required"]) | set(e["optional"]) | params | set(e["params_seen"])
         unknown = sorted(set(args) - allowed)
         if unknown and e["schema_known"]:
             raise Refused(f"{name!r} does not take {unknown} (it takes {sorted(allowed) or 'nothing'})")
@@ -255,6 +363,9 @@ class Adapter:
         res, http = self._http(e["method"], url, body if e["method"] == "POST" else None, e["timeout"], e["absent_on_404"])
         if e["via"] == "submit" and res.resolved and isinstance(res.value, dict):
             res = self._follow(res, began + e["timeout"])
+        if res.resolved and e["poll"]:
+            # Un acuse no es un resultado, ni cuando el trabajo que lo envolvia dice "completado".
+            res = self._follow_nested(e, res, began + e["timeout"])
         prov = provenance(res.value) if res.resolved else {"is_real_hardware": None, "ibm_job_ids": [], "quantum_backends": []}
         # A result is not finished when it arrives, only when it has been checked. The findings travel beside the
         # science; nothing in the answer is altered.
@@ -268,10 +379,15 @@ class Adapter:
         return res
 
     def _http(self, method: str, url: str, body: dict | None, timeout: float, absent_on_404: bool) -> tuple[Resolution, int | None]:
+        self._refrescar()                 # barato, e idempotente: una ruta que no pase por `base` tambien acierta
+        if self._problem:
+            return unresolvable(SOURCE, f"not sent: {self._problem}"), None
         data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(url, data=data, method=method,
-                                     headers={"Content-Type": "application/json", "Accept": "application/json",
-                                              "User-Agent": f"{NAME}/{VERSION}"})
+        headers = {"Content-Type": "application/json", "Accept": "application/json",
+                   "User-Agent": f"{NAME}/{VERSION}"}
+        if self._auth:
+            headers["Authorization"] = self._auth
+        req = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
             with self.open(req, timeout=timeout) as r:
                 raw = r.read(MAX_BODY + 1)
@@ -343,6 +459,42 @@ class Adapter:
             # resultado y en el cuaderno; dejarlo aqui pintaria una barra a medias para siempre.
             stages.publish(jid, None)
 
+    def _follow_nested(self, e: dict, res: Resolution, deadline: float) -> Resolution:
+        """El trabajo que el acuse anuncia, seguido en la ruta que la entrada DECLARA.
+
+        La ruta sale del allowlist y el id de la respuesta; nunca una URL que la respuesta nombre, igual
+        que en `_follow`. Si no hay acuse, la respuesta se devuelve tal cual: esto no toca un resultado.
+        """
+        jid = nested_job(res.value)
+        if jid is None:
+            return res
+        if not al.ID.match(jid):
+            return unresolvable(SOURCE, f"accepted, but the job id {jid[:60]!r} is not one Studio will follow")
+        path = e["poll"].replace("{job_id}", urllib.parse.quote(jid, safe=""))
+        url = self.base + path
+        state = ""
+        while True:
+            got, _ = self._http("GET", url, None, 120, absent_on_404=True)
+            if not got.resolved:
+                # Un 404 aqui NO es "no hay resultado": es un trabajo que BioQL acepto y ya no sabe
+                # seguir. Los dos casos salen como UNRESOLVABLE porque NO se pudo preguntar por el
+                # hecho -- degradarlo a ABSENT diria que no habia poses, y las habia.
+                return unresolvable(SOURCE, f"job {jid}: {got.detail}", job_id=jid)
+            cur = got.value if isinstance(got.value, dict) else {}
+            state = str(cur.get("status") or cur.get("state") or "").lower()
+            if state in DONE:
+                out = cur.get("result")
+                if out in (None, {}, []):
+                    return unresolvable(SOURCE, f"job {jid} completed but reports no result", job_id=jid)
+                return resolved(out, SOURCE, f"job {jid} completed", job_id=jid)
+            if state in FAILED:
+                return unresolvable(SOURCE, f"job {jid} {state}: {str(cur.get('error') or '')[:300]}", job_id=jid)
+            if state and state not in RUNNING:
+                return unresolvable(SOURCE, f"job {jid} reports an unknown state {state!r}", job_id=jid)
+            if time.time() >= deadline:
+                return unresolvable(SOURCE, f"job {jid} still {state or 'running'} at the deadline", job_id=jid)
+            time.sleep(self.poll_every)
+
     def _stages(self, jid: str, job: dict, pid: str | None) -> str | None:
         """Publicar las etapas vivas de este trabajo, y devolver el `pipeline_id` ya emparejado.
 
@@ -369,7 +521,7 @@ class Adapter:
                 # Un pipeline que se cae del registro al terminar es lo normal: se dice, no se finge.
                 stages.publish(jid, stages.unavailable(f"progress/{pid}: {got.detail}"))
                 return pid
-            stages.publish(jid, stages.snapshot(got.value, pid, "target + ventana de arranque"))
+            stages.publish(jid, stages.snapshot(got.value, pid, "target + start window"))
             return pid
         except Exception as why:                 # noqa: BLE001 - un adorno no tumba una corrida
             stages.publish(jid, stages.unavailable(f"{type(why).__name__}: {why}"[:160]))

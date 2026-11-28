@@ -58,6 +58,19 @@ else
   echo "note: no icon-1024.png; the app gets the generic icon"
 fi
 
+# Source-free (dmg.sh sets this): the Python ships as bytecode for the interpreter the app runs on, no .py file
+# travels, and the manifest that names them goes with them. Compiled before signing, so the signature covers exactly
+# what is shipped. The window's own files (app/web) are not Python and stay as they are.
+if [ "${BIOQL_SOURCE_FREE:-0}" = "1" ]; then
+  PY="${BIOQL_PYTHON:?BIOQL_PYTHON must name the Python 3.14 that compiles the app}"
+  RES="$APP/Contents/Resources/bioql-studio"
+  "$PY" -m compileall -q -b "$RES/studio" "$RES/app"
+  find "$RES" -name '*.py' -delete
+  find "$RES" -name '__pycache__' -type d -prune -exec rm -rf {} +
+  rm -f "$RES/SOURCE-SHA256.txt"
+  echo "source-free: $(find "$RES" -name '*.pyc' | wc -l | tr -d ' ') compiled modules, $(find "$RES" -name '*.py' | wc -l | tr -d ' ') .py"
+fi
+
 xattr -cr "$APP" 2>/dev/null || true
 
 # NOT COPIED: Agtr's `codesign … || echo "note: not signed"` (build.sh:98) turns a signing failure into a note, so a

@@ -140,7 +140,7 @@ def test_el_numero_de_fotogramas_se_acota_por_los_dos_lados(monkeypatch):
     monkeypatch.setattr(dock_film, "binary", lambda: "/bin/echo")
     monkeypatch.setattr(dock_film.subprocess, "run", run)
     dock_film.film(TINY, "pdb", n_frames=1)
-    assert visto["n"] == 2, "menos de dos fotogramas no es una película"
+    assert visto["n"] == 2, "menos de dos fotogramas is not a película"
     dock_film.film(TINY, "pdb", n_frames=500)
     assert visto["n"] == dock_film.FRAMES_MAX
 
@@ -182,8 +182,8 @@ def test_la_ventana_recorre_fotogramas_y_no_reproduce_un_gif():
 def test_la_ventana_dice_de_donde_salio_la_pelicula():
     """Una imagen sin procedencia es un dibujo (render3d.py). La película dice PyMOL, cuántos fotogramas, cuánto
     costó cada uno, y si hubo acercamiento o solo una órbita."""
-    assert "fotogramas · ${v.per_frame}s cada uno" in JS
-    assert "órbita (sin ligando aparte)" in JS
+    assert "frames · ${v.per_frame}s each" in JS
+    assert "orbit (no separate ligand)" in JS
 
 
 def test_la_ruta_de_la_pelicula_no_entra_en_el_registro_firmado():
@@ -218,7 +218,7 @@ def test_sin_PIL_no_hay_gif_pero_si_pelicula(monkeypatch):
     r = dock_film.film(TINY, "pdb", n_frames=4)
     assert r.state == RESOLVED
     assert r.value["gif_path"] is None
-    assert "PIL" in r.value["gif_why"] and "se recorre igual" in r.value["gif_why"]
+    assert "PIL" in r.value["gif_why"] and "the film still steps through" in r.value["gif_why"]
     assert len(r.value["frames"]) == 4, "la película se perdió por culpa del GIF"
 
 
@@ -239,7 +239,7 @@ def test_con_pymol_de_verdad_sale_un_gif_animado():
     assert r.state == RESOLVED, r.detail
     ruta = r.value.get("gif_path")
     if ruta is None:
-        pytest.skip("este Python no tiene PIL: " + str(r.value.get("gif_why")))
+        pytest.skip("this Python has no PIL: " + str(r.value.get("gif_why")))
     datos = Path(ruta).read_bytes()
     assert datos[:6] == b"GIF89a"
     assert b"NETSCAPE2.0" in datos, "no da la vuelta"
@@ -251,5 +251,5 @@ def test_con_pymol_de_verdad_sale_un_gif_animado():
 
 
 def test_la_ventana_dice_donde_quedo_el_fichero_o_por_que_no():
-    assert "GIF guardado en" in JS
-    assert "sin fichero GIF" in JS
+    assert "GIF saved at" in JS
+    assert "no GIF file" in JS

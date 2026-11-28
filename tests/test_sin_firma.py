@@ -32,7 +32,7 @@ FIRMAS = re.compile(
     r"|\baportaste\b"                                      # "lo que aportaste tú"
     r"|Claude\s+(?:lo\s+)?(?:aport|a[ñn]ad|puso|complet|calcul)"
     r"|(?:aportado|a[ñn]adido|puesto|rellenado|completado|estimado)\s+por\s+(?:Claude|el modelo|la IA)"
-    r"|no es una medida de BioQL"
+    r"|is not a medida de BioQL"
     r"|by Claude|from Claude|Claude's (?:value|number|estimate|contribution|guess)",
     re.I)
 
@@ -82,7 +82,7 @@ def test_nada_vivo_firma_un_resultado():
 @pytest.mark.parametrize("frase", [
     'TAG = "aporta Claude"',                                  # el cartel que había
     'TITULO = "Aporte de Claude"',                             # el título de la tarjeta
-    'NOTA = "no es una medida de BioQL"',                      # el defecto de `not_a`
+    'NOTA = "is not a medida de BioQL"',                      # el defecto de `not_a`
     'PIE = "lo que midió BioQL y lo que aportaste tú"',        # la nota que volvía a Claude
     'X = "este valor fue estimado por el modelo"',             # la variante sin nombrarlo
 ])

@@ -6,9 +6,12 @@ BioQL's own services.
 """
 from __future__ import annotations
 
+import base64
+import json
 import os
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 # ---------------------------------------------------------------------------------------------------------------
 # Esta capa NO escribe bytecode dentro del paquete de la app. El 2026-11-21 la app dejó de abrirse por esto.
@@ -72,8 +75,114 @@ def home() -> Path:
     return p
 
 
+LOCAL_BIOQL = "http://127.0.0.1:5035"
+SERVER_FILE = "server.json"      # the address and the user name; never the password
+SECRET_FILE = "server.secret"    # the password, 0600, read here and nowhere else
+
+
 def bioql_url() -> str:
-    return os.environ.get("BIOQL_BACKEND_URL", "http://127.0.0.1:5035").rstrip("/")
+    return resolve_server()[0]
+
+
+def connection_signature() -> tuple:
+    """Lo que decide a QUE servidor se llama, en una forma comparable y barata (dos `stat`).
+
+    Existe para que un proceso largo pueda notar que la conexion cambio sin volver a leer el secreto en cada
+    llamada. No lleva el secreto dentro: solo su tamano y su fecha.
+    """
+    out: list = []
+    for name in (SERVER_FILE, SECRET_FILE):
+        try:
+            st = (home() / name).stat()
+            out.append((name, st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append((name, None, None))
+    out.append(("BIOQL_BACKEND_URL", os.environ.get("BIOQL_BACKEND_URL") or ""))
+    return tuple(out)
+
+
+def _loopback(host: str | None) -> bool:
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
+def resolve_server() -> tuple[str, str | None, str | None]:
+    """(url, Authorization header or None, why the call may not be sent or None).
+
+    A reason means UNRESOLVABLE. It never means a call without the credential, a call to another host, or a quiet
+    fallback to this Mac: the third state does not degrade into the second. BIOQL_BACKEND_URL is the owner's own
+    override and carries no credentials. Otherwise the server is the one the person saved in the Server Health page.
+    """
+    env = os.environ.get("BIOQL_BACKEND_URL")
+    if env:
+        return env.rstrip("/"), None, None
+    cfg_path = home() / SERVER_FILE
+    if not cfg_path.exists():
+        return LOCAL_BIOQL, None, None
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return LOCAL_BIOQL, None, "server.json cannot be read; connect Studio to the server again"
+    if not isinstance(cfg, dict):
+        return LOCAL_BIOQL, None, "server.json has no server address"
+    url = str(cfg.get("url") or "").rstrip("/")
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return LOCAL_BIOQL, None, "server.json has no valid server address"
+    user = str(cfg.get("user") or "")
+    if not user:
+        if _loopback(parts.hostname):
+            return url, None, None      # this Mac, or a tunnel to it: no access control to answer
+        return url, None, "no user is saved for this server"
+    try:
+        secret = (home() / SECRET_FILE).read_text(encoding="utf-8") if (home() / SECRET_FILE).exists() else ""
+    except OSError:
+        return url, None, "server.secret cannot be read"
+    if not secret:
+        return url, None, "no password is saved for this server"
+    if parts.scheme != "https" and not _loopback(parts.hostname):
+        return url, None, "the password would travel over plain HTTP to a server other than this Mac"
+    token = base64.b64encode(f"{user}:{secret}".encode("utf-8")).decode("ascii")
+    return url, f"Basic {token}", None
+
+
+def describe_server() -> dict:
+    """What the window may show about the connection. The password is never in it."""
+    url, auth, problem = resolve_server()
+    user = ""
+    try:
+        user = str(json.loads((home() / SERVER_FILE).read_text(encoding="utf-8")).get("user") or "")
+    except (OSError, ValueError, AttributeError):
+        pass
+    return {"url": url, "user": user, "secured": auth is not None, "problem": problem, "local": url == LOCAL_BIOQL}
+
+
+def save_server(url: str, user: str, password: str | None) -> None:
+    """Saves the connection. An empty password keeps the one saved, unless the address changes host: then the
+    password is needed again, because it must not travel to a host the person did not type it for."""
+    url = url.strip().rstrip("/")
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("the address must start with https://")
+    if parts.scheme != "https" and not _loopback(parts.hostname):
+        raise ValueError("use https:// for a server that is not this Mac")
+    if not user.strip():
+        raise ValueError("enter the user name")
+    old = describe_server()
+    old_host = urlsplit(old["url"]).hostname if old.get("url") else None
+    if password:
+        write_private(home() / SECRET_FILE, password)
+    elif old_host != parts.hostname or not (home() / SECRET_FILE).exists():
+        raise ValueError("enter the password")
+    write_private(home() / SERVER_FILE, json.dumps({"url": url, "user": user.strip()}))
+
+
+def clear_server() -> None:
+    """Back to this Mac's own BioQL. Removes both files."""
+    for name in (SERVER_FILE, SECRET_FILE):
+        try:
+            (home() / name).unlink()
+        except FileNotFoundError:
+            pass
 
 
 def write_private(path: Path, text: str) -> None:

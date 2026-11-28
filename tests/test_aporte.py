@@ -6,7 +6,7 @@ sin importar quién lo hizo». Así que de la pantalla se fue la marca de autor 
 
 Esa distinción es la que sostiene todo lo demás. Este proyecto envió una vez **tres dosis distintas — 51,2, 49,3
 y 48,8 mg — para la misma entrada** porque un valor plausible se puso donde se leía una medida (CLAUDE.md,
-trampas de 2026-09-18). Lo que separa esos dos casos no es una etiqueta que diga quién puso el número: es que el
+trampas de 2026-09-18). Lo que separa esos dos casos is not a etiqueta que diga quién puso el número: es que el
 número diga DE DÓNDE SALE. `basis` sigue siendo obligatorio y sin él se refusa; lo que ya no existe es el cartel.
 
 Y los huecos de BioQL siguen sin ser todos iguales, porque la diferencia la dice el propio BioQL en su razón:
@@ -36,18 +36,18 @@ JS = (RAIZ / "app" / "web" / "app.js").read_text()
 BUENO = {"what": "probabilidad de éxito clínico",
          "value": "~10% de fase 1 a aprobación en oncología",
          "basis": "Hay et al. 2014, Nat Biotechnol 32(1):40-51 — tasa base por modalidad e indicación",
-         "not_a": "no es una predicción para este péptido",
+         "not_a": "is not a prediction para este péptido",
          "about_gap": "clinical probability-of-success not predicted here (no validated per-molecule model)"}
 
 
 # ------------------------------------------------------------------ de qué clase es cada hueco
 @pytest.mark.parametrize("why,clase,falta", [
-    ("need receptor sequence to fold the peptide:receptor complex for MM-GBSA", "entrada", "receptor sequence"),
-    ("ModuleNotFoundError: No module named 'geneformer_validator'", "entrada", "geneformer_validator"),
-    ("promoted checkpoint not found: /checkpoints/bioql_esm2_hla_a0201_v1.pt", "entrada", "checkpoint not found"),
-    ("dose not predicted here (no validated per-molecule dose model)", "modelo", None),
-    ("clinical probability-of-success not predicted here (no validated per-molecule model)", "modelo", None),
-    ("the payload holds an empty list", "otro", None),
+    ("need receptor sequence to fold the peptide:receptor complex for MM-GBSA", "input", "receptor sequence"),
+    ("ModuleNotFoundError: No module named 'geneformer_validator'", "input", "geneformer_validator"),
+    ("promoted checkpoint not found: /checkpoints/bioql_esm2_hla_a0201_v1.pt", "input", "checkpoint not found"),
+    ("dose not predicted here (no validated per-molecule dose model)", "model", None),
+    ("clinical probability-of-success not predicted here (no validated per-molecule model)", "model", None),
+    ("the payload holds an empty list", "other", None),
 ])
 def test_la_clase_del_hueco_sale_del_texto_de_bioql(why, clase, falta):
     c, f = classify(why)
@@ -68,23 +68,23 @@ def test_un_hueco_de_entrada_llega_al_bloque_con_lo_que_falta(studio_home):
     p = {"mmgbsa": {"available": False,
                     "reason": "need receptor sequence to fold the peptide:receptor complex for MM-GBSA"}}
     b = cards_gaps.gap_blocks(p, set())[0]
-    assert b["gap"] == "entrada" and "receptor sequence" in b["fix"]
+    assert b["gap"] == "input" and "receptor sequence" in b["fix"]
 
 
 def test_un_hueco_sin_modelo_no_trae_un_falta_inventado(studio_home):
     p = {"dosis": {"available": False, "reason": "no validated per-molecule dose model"}}
     b = cards_gaps.gap_blocks(p, set())[0]
-    assert b["gap"] == "modelo" and "fix" not in b
+    assert b["gap"] == "model" and "fix" not in b
 
 
 # ------------------------------------------------------------------ la regla que lo hace seguro
 @pytest.mark.parametrize("falta", ["what", "value", "basis"])
 def test_un_aporte_sin_su_base_se_refusa(falta, studio_home):
-    """EL test. Un aporte sin de dónde sale es indistinguible de un número inventado."""
+    """EL test. Un aporte sin de dónde sale es indistinguible de un número invented number."""
     args = {k: v for k, v in BUENO.items() if k != falta}
     out = claude_tools.handle("studio_contribute", args, None)
     assert out["state"] == "REFUSED"
-    assert "basis" in out["detail"] and "inventado" in out["detail"]
+    assert "basis" in out["detail"] and "invented number" in out["detail"]
 
 
 def test_un_aporte_con_base_queda_en_el_registro_firmado(studio_home):
@@ -95,12 +95,12 @@ def test_un_aporte_con_base_queda_en_el_registro_firmado(studio_home):
     assert mia, "el aporte no llegó al registro"
     c = mia[-1]["contribution"]
     assert c["basis"].startswith("Hay et al. 2014")
-    assert c["not_a"] == "no es una predicción para este péptido"
+    assert c["not_a"] == "is not a prediction para este péptido"
     assert mia[-1]["by"] == "claude", "no se sabría de quién fue"
 
 
 def test_sin_alcance_declarado_la_app_no_escribe_una_frase(studio_home):
-    """El defecto anterior: a falta de `not_a` la app ponía «no es una medida de BioQL», que es a la vez una
+    """El defecto anterior: a falta de `not_a` la app ponía «is not a medida de BioQL», que es a la vez una
     frase que nadie escribió y una marca de autor. No hay defecto: si no se dice el alcance, no se dibuja nada."""
     args = {k: v for k, v in BUENO.items() if k != "not_a"}
     out = claude_tools.handle("studio_contribute", args, None)
@@ -159,7 +159,7 @@ def test_la_fila_no_lleva_borde_ni_cartel_propio():
 
 def test_un_hueco_cerrable_se_dibuja_distinto_del_que_no():
     assert "gap-" in JS and "gap-fix" in JS
-    assert ".absent-block.gap-entrada" in (RAIZ / "app" / "web" / "app.css").read_text()
+    assert ".absent-block.gap-input" in (RAIZ / "app" / "web" / "app.css").read_text()
 
 
 # ------------------------------------------------------------------ y el cerebro sabe la diferencia

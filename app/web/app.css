@@ -249,6 +249,42 @@ body[data-ring=alarm] .ring{border-color:var(--red);animation:breathe 1.3s ease-
   padding:6px 9px;border-radius:8px;overflow:hidden}
 .beat-tool .args{color:var(--label-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .beat-fail{color:var(--red);font-size:12.5px}
+
+/* Una etapa del trabajo, no una llamada a una API. Late mientras corre, se apaga al terminar y dice cuanto
+   tardo. Lo que antes ocupaba esta linea era el nombre de la ruta y sus argumentos en JSON. */
+.step{display:flex;align-items:center;gap:8px;min-width:0;padding:5px 10px;border-radius:9px;
+      background:var(--fill-3);font-size:12.5px;color:var(--label)}
+.step-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--label-3)}
+.step.running .step-dot{background:var(--accent);animation:breathe 1.1s ease-in-out infinite}
+.step.ok .step-dot{background:var(--green)}
+.step.bad .step-dot{background:var(--red)}
+.step-n{font-weight:600;white-space:nowrap}
+.step-a{color:var(--label-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
+.step-t{flex:none;font:11px var(--mono);color:var(--label-3);font-variant-numeric:tabular-nums}
+.think-w{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.think-t{font:11px var(--mono);color:var(--label-3);font-variant-numeric:tabular-nums}
+
+/* El titulo de un bloque (una tabla, una curva). Sin el, tres tablas seguidas con las mismas columnas
+   no se distinguen, que es lo que pasaba el 2026-11-25. Discreto: nombra, no compite con los datos. */
+.blk-h{margin:10px 0 4px;font-size:11px;font-weight:600;color:var(--label-2);letter-spacing:.01em}
+
+/* La rama de la que cuelga una medida, en pequeño, para que la etiqueta no sea una ruta con puntos. */
+.fact-br{font-size:9.5px;color:var(--label-3);text-transform:lowercase;letter-spacing:.02em;
+         overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* Lo que no entra en la primera lectura. Dice cuantas cosas son ANTES de abrirlas: un boton que solo dice
+   "mas" obliga a pulsarlo para saber si vale la pena. */
+/* Una explicacion se lee como texto, no como un volcado: ancho de lectura, sin monoespaciada y sin scroll
+   horizontal. `.sdf` sigue siendo para lo que SI son datos (SDF, PDB, JSON). */
+.prose{margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--fill-3)}
+.prose-k{font-size:10.5px;font-weight:600;color:var(--label-3);text-transform:uppercase;letter-spacing:.04em;
+         margin-bottom:3px}
+.prose p{margin:0;font-size:13px;line-height:1.55;color:var(--label);max-width:68ch;
+         -webkit-user-select:text;user-select:text}
+
+.more{margin-top:9px;height:26px;padding:0 11px;border-radius:13px;border:0;cursor:pointer;
+      background:var(--fill-3);color:var(--label-2);font-size:12px;font-weight:500}
+.more:hover{background:var(--fill-2);color:var(--label)}
 .thinking{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--label-3)}
 .thinking i{width:5px;height:5px;border-radius:50%;background:var(--label-3);animation:breathe 1.1s ease-in-out infinite}
 .thinking i:nth-child(2){animation-delay:.18s}.thinking i:nth-child(3){animation-delay:.36s}
@@ -531,7 +567,7 @@ body[data-ring=alarm] .ring{border-color:var(--red);animation:breathe 1.3s ease-
 .mol3d-modes .mode.on { background: var(--accent); color: #fff; border-color: var(--accent); }
 
 /* Un hueco que se puede cerrar se lee distinto del que no. El de entrada lleva lo que falta, en su color. */
-.absent-block.gap-entrada { border-left: 2px solid var(--accent); }
+.absent-block.gap-input { border-left: 2px solid var(--accent); }
 .gap-fix { color: var(--accent); }
 
 /* Un valor que BioQL no calcula se lee como cualquier otra fila: las MISMAS medidas que `.fact`, su fuente en
@@ -541,3 +577,18 @@ body[data-ring=alarm] .ring{border-color:var(--red);animation:breathe 1.3s ease-
   letter-spacing: .04em; }
 .crow-v { font-size: 14px; color: var(--label); margin-top: 2px; -webkit-user-select: text; user-select: text; }
 .crow-s { margin: 3px 0 0; }
+
+/* El titular: el numero que contesta. Sin acento de color ni chip — el tamano ES la jerarquia, y un
+   acento de mas seria decorar un numero que no necesita ayuda. La regla de la izquierda lo ata a la
+   tarjeta para que no se lea como un widget pegado encima. */
+.headline{margin:2px 0 14px;padding:2px 0 2px 13px;border-left:2px solid var(--label-2)}
+.hl-v{font-size:34px;line-height:1.05;font-weight:620;letter-spacing:-.018em;
+      font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
+.hl-u{margin-left:7px;font-size:14px;font-weight:450;letter-spacing:0;color:var(--label-2)}
+.hl-m{margin-top:5px;font-size:12px;line-height:1.45;color:var(--label-2)}
+@media (max-width:520px){.hl-v{font-size:27px}}
+
+/* Las ausencias, juntas y plegadas */
+.absent-items{display:flex;flex-wrap:wrap;gap:4px 8px;margin:5px 0 2px}
+.absent-item{font-size:11px;color:var(--label-2);padding:1px 6px;border:1px solid var(--line);
+             border-radius:3px;white-space:nowrap}

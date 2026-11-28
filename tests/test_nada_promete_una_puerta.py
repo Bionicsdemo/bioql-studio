@@ -17,7 +17,7 @@ Un barrido que hay que acordarse de hacer no es un guardia. Éste lo hace solo.
 
 - `confirm()` de una campaña: esa puerta existe y es de una persona.
 - la firma de releases: refusa de verdad, con una clave.
-- el runner (Claude Code) pidiendo permiso: esa puerta es suya, no de Studio, y el texto lo dice.
+- el runner (Claude Code) pidiendo permiso: that gate is its own, not Studio's, y el texto lo dice.
 - el cerebro ausente: "Chat cannot run without it" es cierto.
 """
 from __future__ import annotations
@@ -48,7 +48,7 @@ PROMESAS = re.compile(
 PERMITIDO = (
     "a confirmation needs a person",          # campaign.confirm(): esa puerta sí existe
     "refuse releases signed with this key",   # la firma del canal de actualizaciones
-    "Claude Code (el runner)",                # la puerta del runner, declarada como suya
+    "Claude Code (the runner)",                # la puerta del runner, declarada como suya
     "Chat cannot run without it",             # el cerebro ausente: es verdad
 )
 

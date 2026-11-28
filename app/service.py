@@ -255,10 +255,27 @@ class Studio:
     def _print(self, msg: str) -> None:
         print(f"{time.strftime('%H:%M:%S')} studio: {msg}", flush=True)
 
+    def server_set(self, b: dict) -> tuple[dict, int]:
+        """The window saves the BioQL server Studio talks to, or clears it back to this Mac's own. The password goes
+        to its own 0600 file and is never echoed: the answer carries the address and the user name only."""
+        try:
+            if b.get("clear"):
+                studio.clear_server()
+            else:
+                pw = b.get("password") if isinstance(b.get("password"), str) else None
+                studio.save_server(str(b.get("url") or ""), str(b.get("user") or ""), pw or None)
+        except ValueError as err:
+            return {"ok": False, "error": str(err)}, 400
+        self.adapter = Adapter()      # the next call reads the new connection
+        now = studio.describe_server()
+        self._print(f"server: {now['url']}" + (" (this Mac)" if now["local"] else ""))
+        return {"ok": True, "server": now}, 200
+
     # ------------------------------------------------------------------ what the window shows as its state line
     def state(self) -> dict:
         return {"name": PING_NAME, "version": VERSION, "port": self.port, "home": str(self.home),
                 "bioql": self.adapter.base,
+                "server": studio.describe_server(),
                 "up_seconds": round(time.time() - self.started, 1),
                 "calls": self.calls, "refusals": self.refusals, "spends": self.spends,
                 # Whether Settings is in the menu. It HIDES a page and locks nothing: this very route answers the
@@ -468,12 +485,26 @@ class Studio:
     def _card_of(self, body) -> dict | None:
         """A tool answer drawn as a card. The card module is read lazily and its absence is reported on the card,
         never hidden: a result with no card still shows its data as text."""
+        # Cualquier forma se dibuja. Estos dos `return None` eran el origen de los tres volcados de
+        # JSON que quedaban en la interfaz: `reportNode` y dos botones caen a
+        # `JSON.stringify(v, null, 1)` cuando NO llega tarjeta, y no llegaba en cuanto la respuesta
+        # no era un diccionario — una lista de candidatos, una cadena, un numero. `cards.cards_of`
+        # sabe dibujar las seis formas (medido: lista, cadena, numero, None, lista de registros,
+        # booleano), asi que negarse aqui era tirar un trabajo que ya estaba hecho.
         try:
             payload = json.loads(body) if isinstance(body, str) else body
         except (TypeError, ValueError):
-            return None
+            # Una cadena que no es JSON es texto, y el texto es una tarjeta de texto.
+            payload = body
         if not isinstance(payload, dict):
-            return None
+            try:
+                from studio import cards
+                return cards.cards_of(payload, tool=None, meta={})
+            except Exception:                       # noqa: BLE001 - sin modulo de tarjetas
+                return {"kind": "text", "title": "result", "provenance": {}, "verdict": None,
+                        "findings": [], "blocks": [{"type": "text",
+                                                    "text": json.dumps(payload, ensure_ascii=False,
+                                                                       default=str)[:4000]}]}
         if isinstance(payload.get("runs"), list) and payload.get("group"):
             # A fan-out: several independent calls that ran at the same time. One card per call, under a head that
             # says what the batch did — never one merged card, which would lose which answer came from which call.
@@ -485,6 +516,10 @@ class Studio:
                     "provenance": {}, "verdict": None, "findings": [], "blocks": []}
         meta = payload.get("meta") or {}
         value = payload.get("value", payload)
+        # Un job de pipeline terminado llega como su registro (job_id, status...) con la ciencia dentro de `result`.
+        # La card es de la ciencia: dibujar el registro enseña el sobre y esconde el resultado.
+        if isinstance(value, dict) and value.get("job_id") and isinstance(value.get("result"), dict):
+            value = value["result"]
         try:
             from studio import cards
             # `cards_of`, not `card`: BioQL's own window splits a result into a card per section and so does this.
@@ -651,7 +686,7 @@ class Studio:
         cannot contain:
 
         **The direction, read off the data instead of the prose.** BioQL stamps every diverged module with one
-        fixed sentence — "editar la copia del repo no cambia nada en esta ruta" — without regard for which copy is
+        fixed sentence — "editing the repo copy changes nothing en esta ruta" — without regard for which copy is
         running. When `origin` is "promoted" the repo copy IS the one running and that sentence is backwards. So
         `runs_from` and `stale_twin` are derived here from `origin` and `executed_from`, and BioQL's sentence is
         passed through untouched beside them, flagged when the two disagree. Studio does not edit BioQL and does
@@ -686,7 +721,7 @@ class Studio:
             # is the one running. Saying so is not correcting BioQL: it is refusing to repeat it where its own
             # `executed_from` says otherwise.
             row["warning_disagrees"] = bool(said and origin == "promoted"
-                                            and "editar la copia del repo no cambia nada" in said)
+                                            and "editing the repo copy changes nothing" in said)
             age = _proc.age_of(path) if path else _proc.absent("stat", "no path given")
             row["file"] = {"state": age.state, "detail": age.detail}
             row["loaded"] = None
@@ -1008,6 +1043,9 @@ def make_handler(s: Studio):
                     # body is ignored here and refused by the adapter if it names an argument the entry does not
                     # declare: the window cannot approve itself, and cannot choose a route.
                     out, code = s.call(b.get("name"), b.get("args") if isinstance(b.get("args"), dict) else {})
+                    return self._json(out, code)
+                if p == "/api/server":
+                    out, code = s.server_set(b)
                     return self._json(out, code)
                 if p == "/api/board":
                     out, code = s.board_write(b)

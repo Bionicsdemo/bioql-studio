@@ -216,12 +216,12 @@ def _save_gif(files: list[Path], work: Path) -> tuple[str | None, str | None]:
     try:
         from PIL import Image                                   # noqa: PLC0415 -- a proposito, ver arriba
     except ImportError:
-        return None, ("este Python no tiene PIL, asi que no se genera el fichero; los fotogramas estan todos "
-                      "y la pelicula se recorre igual")
+        return None, ("this Python has no PIL, so the file is not generated; every frame is there "
+                      "and the film still steps through")
     try:
         imgs = [Image.open(f).convert("P", palette=Image.ADAPTIVE, colors=128) for f in files]
         if not imgs:
-            return None, "no habia fotogramas que juntar"
+            return None, "there were no frames to join"
         destino = home() / "films"
         destino.mkdir(parents=True, exist_ok=True, mode=0o700)
         out = destino / f"acercamiento-{int(time.time())}.gif"

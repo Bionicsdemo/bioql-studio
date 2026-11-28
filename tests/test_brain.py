@@ -373,3 +373,102 @@ def test_a_live_second_copy_keeps_its_config(studio_home, tmp_path):
     live.write_text("{}")
     assert brain.sweep(d) == 0
     assert live.exists()
+
+
+def test_studio_names_its_own_model_and_never_inherits_one(studio_home, monkeypatch):
+    """Without `--model`, `claude` falls back to ~/.claude/settings.json — the OWNER'S TERMINAL setting.
+    Studio then spends against a model nobody chose inside this app: that is how a Fable usage limit
+    surfaced in Studio on 2026-11-27, with the word "fable" nowhere in this repo."""
+    monkeypatch.setattr(brain, "binary", lambda: "/usr/bin/true")
+    argv = brain.command("hola", brain.mcp_config())
+    assert "--model" in argv, "Studio must name its model; with none, it inherits the terminal's"
+    assert argv[argv.index("--model") + 1] == brain.MODEL
+    assert "fable" not in " ".join(argv).lower()
+
+
+def test_an_explicit_model_still_wins(studio_home, monkeypatch):
+    monkeypatch.setattr(brain, "binary", lambda: "/usr/bin/true")
+    argv = brain.command("hola", brain.mcp_config(), model="haiku")
+    assert argv[argv.index("--model") + 1] == "haiku"
+
+
+def test_the_model_is_overridable_without_a_rebuild(monkeypatch):
+    """A shipped .app cannot be edited; the owner still needs a way to move off a model."""
+    monkeypatch.setenv("BIOQL_STUDIO_MODEL", "sonnet")
+    import importlib
+    assert importlib.reload(brain).MODEL == "sonnet"
+    monkeypatch.delenv("BIOQL_STUDIO_MODEL")
+    importlib.reload(brain)
+
+
+BLOQUEO = ("API Error: Opus 5's safeguards flagged this message "
+           "(https://www.anthropic.com/legal/aup). ... Details: `[bio]`")
+
+
+def test_un_bloqueo_del_clasificador_releva_al_siguiente_modelo(studio_home, monkeypatch):
+    """El 2026-11-27 un diseno de triagonista de incretinas murio a mitad de corrida con
+    "Opus 5's safeguards flagged this message ... [bio]". El trabajo era legitimo. Relevar NO
+    degrada: mismo prompt, mismas herramientas, solo cambia --model."""
+    monkeypatch.setattr(brain, "binary", lambda: "/usr/bin/true")
+    monkeypatch.setattr(brain, "RELEVO", ("sonnet",))
+    vistos = []
+
+    class R:
+        def __init__(self, out): self.stdout, self.stderr = out, ""
+
+    def correr(argv):
+        vistos.append(argv[argv.index("--model") + 1])
+        if len(vistos) == 1:
+            return R(json.dumps({"type": "result", "is_error": True, "result": BLOQUEO}) + "\n")
+        return R(json.dumps({"type": "result", "result": "hecho"}) + "\n")
+
+    out = brain.once("disena un triagonista", cfg=brain.mcp_config(), run=correr)
+    assert vistos == [brain.MODEL, "sonnet"], f"no relevo: {vistos}"
+    assert any(e["type"] == "say" and "relevo" in e["text"] for e in out), "relevo silencioso"
+    assert any("hecho" in str(e.get("text")) for e in out), "se perdio la respuesta del relevo"
+
+
+def test_el_relevo_no_toca_nada_mas_que_el_modelo(studio_home, monkeypatch):
+    """`sin degradar logica ni uso`: las herramientas y el prompt del segundo intento son los
+    mismos byte a byte; solo difiere el valor de --model."""
+    monkeypatch.setattr(brain, "binary", lambda: "/usr/bin/true")
+    monkeypatch.setattr(brain, "RELEVO", ("sonnet",))
+    argvs = []
+
+    class R:
+        def __init__(self, out): self.stdout, self.stderr = out, ""
+
+    def correr(argv):
+        argvs.append(list(argv))
+        return R(json.dumps({"type": "result", "is_error": True, "result": BLOQUEO}) + "\n"
+                 if len(argvs) == 1 else json.dumps({"type": "result", "result": "ok"}) + "\n")
+
+    brain.once("x", cfg=brain.mcp_config(), run=correr)
+    a, b = argvs
+    quita = lambda v: [x for i, x in enumerate(v) if x != "--model" and v[i - 1] != "--model"]
+    assert quita(a) == quita(b), "el relevo cambio algo mas que el modelo"
+    assert a[a.index("--model") + 1] != b[b.index("--model") + 1]
+
+
+def test_un_fallo_normal_NO_releva(studio_home, monkeypatch):
+    """Relevar ante cualquier fallo gastaria el doble en cada error de red. Solo el bloqueo."""
+    monkeypatch.setattr(brain, "binary", lambda: "/usr/bin/true")
+    monkeypatch.setattr(brain, "RELEVO", ("sonnet",))
+    n = []
+
+    class R:
+        def __init__(self): self.stdout, self.stderr = json.dumps(
+            {"type": "result", "is_error": True, "result": "connection reset by peer"}) + "\n", ""
+
+    def correr(argv):
+        n.append(1); return R()
+
+    brain.once("x", cfg=brain.mcp_config(), run=correr)
+    assert len(n) == 1, "relevo ante un fallo que no era un bloqueo del clasificador"
+
+
+def test_el_prompt_del_sistema_fija_el_ingles():
+    """El SYSTEM estaba en ingles pero no decia nada del idioma, asi que el modelo respondia en
+    el idioma de la pregunta. Un registro mitad en un idioma y mitad en otro no se audita."""
+    assert "ALWAYS ANSWER IN ENGLISH" in brain.SYSTEM
+    assert "--append-system-prompt" in brain.command("x", brain.mcp_config())

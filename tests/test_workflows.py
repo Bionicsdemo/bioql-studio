@@ -4,6 +4,8 @@ Nothing here reads the owner's own allowlist file: the `studio_home` fixture poi
 directory, so `al.load()` is DEFAULTS alone and every other entry is constructed here. Nothing here calls BioQL
 either — `plan()` and `cost()` make no HTTP request at all.
 """
+import contextlib
+
 import pytest
 
 from studio import allowlist as al
@@ -53,6 +55,21 @@ def ad(**extra):
     return Adapter("http://127.0.0.1:1", entries(**extra), log=False)
 
 
+@contextlib.contextmanager
+def _flujo(pasos, seed=None):
+    """Un flujo llamado "prueba", y los de serie intactos al salir. Existe porque tres tests usaban un flujo REAL
+    como vehiculo de una propiedad general, y al cambiar ese flujo fallaron sin que la propiedad cambiara."""
+    guardado = dict(wf.WORKFLOWS)
+    wf.WORKFLOWS.clear()
+    wf.WORKFLOWS["prueba"] = {"title": "t", "question": "q", "criteria": ["c"],
+                              "seed": list(seed or []), "steps": pasos}
+    try:
+        yield
+    finally:
+        wf.WORKFLOWS.clear()
+        wf.WORKFLOWS.update(guardado)
+
+
 # ------------------------------------------------------------------ 1. the catalogue loses nothing
 def test_every_enabled_entry_appears_exactly_once():
     ents = entries(off={"method": "GET", "path": "/api/x", "kind": "status", "enabled": False})
@@ -78,7 +95,14 @@ def test_a_malformed_but_enabled_entry_is_kept_and_flagged():
 def test_groups_are_the_areas_a_person_works_in():
     c = wf.catalogue(entries())
     assert set(c["counts"]) <= set(wf.AREA_ORDER)
-    assert c["counts"]["screening"] == 3                     # chembl + classical docking + mmp
+    # Un numero congelado cuenta poco y cuenta mal: este mismo `== 3` fallo el 2026-11-24 al anadir
+    # las entradas de docking, sin que nada estuviera roto, y no habria dicho NADA si una de las tres
+    # que contaba se hubiera ido y otra hubiera llegado. Se nombran.
+    por_area = {}
+    for e in wf.cards(c):
+        por_area.setdefault(e["area"], set()).add(e["name"])
+    assert por_area["screening"] == {"screening_chembl", "sar_mmp",
+                                     "docking_classical", "api_docking_batch", "api_docking_status"}
     assert c["counts"]["tools"] == 2
     # jobs, chem and health come from DEFAULTS; grouping follows the path, not the URL order
     by_name = {e["name"]: e for e in wf.cards(c)}
@@ -238,9 +262,14 @@ def test_an_unresolved_reference_is_marked_not_guessed():
 
 
 def test_a_step_with_no_recorded_parameters_says_so_in_the_plan():
-    p = wf.plan("screen a library", {}, ad())
-    assert all(r["args"] == {} for r in p["runs"])
-    assert all(wf.NO_PARAMS in r["why"] for r in p["runs"])
+    """Usaba "screen a library" como ejemplo de flujo sin parametros. Dejo de servir el 2026-11-24, cuando ese
+    flujo paso a DECLARAR de donde sale su receptor — asi que el vehiculo es ahora un flujo de prueba, y lo que
+    se comprueba sigue siendo la nota, no ese flujo."""
+    with _flujo([{"tool": "screening_chembl", "args_from": {}, "why": "x"},
+                 {"tool": "sar_mmp", "args_from": {}, "why": "y"}]):
+        p = wf.plan("prueba", {}, ad())
+        assert all(r["args"] == {} for r in p["runs"])
+        assert all(wf.NO_PARAMS in r["why"] for r in p["runs"])
 
 
 def test_a_missing_seed_value_is_refused_rather_than_invented():
@@ -353,15 +382,34 @@ def test_cost_of_a_tool_that_is_not_in_the_list_says_unknown_not_cheap():
     assert "unknown" in c["steps"][0]["could_reach_real_hardware"]
 
 
-def test_an_entry_whose_parameter_schema_cannot_take_the_step_is_reported_too():
-    """`workflows()` must not offer what `plan()` will reject: the owner's `render_2d` is in the list and well-formed,
-    and still cannot take `smiles`."""
+def test_el_panel_y_el_planificador_dicen_lo_MISMO():
+    """`workflows()` no debe ofrecer lo que `plan()` rechaza — y tampoco debe marcar roto lo que `plan()` acepta.
+
+    Este test afirmaba lo segundo. Con un `render_2d` cuya lista de parametros esta VACIA marcaba el paso como
+    "does not take ['smiles'] (it takes nothing)", mientras `plan()` — que pasa por `Adapter.check` — lo aceptaba
+    sin una queja. O sea que el panel reportaba un problema que el planificador no tiene, lo contrario de su
+    propio proposito. Vacio no es "no acepta nada": es que BioQL nunca lo dijo (adapter.py:201, donde leerlo como
+    "nada" dejo 128 de 193 entradas listadas e inutilizables).
+
+    Lo que se comprueba es el ACUERDO entre los dos, en los dos sentidos."""
     ents = entries(render_2d={"method": "POST", "path": "/api/render/2d", "kind": "local",
                               "required": [], "optional": []})
+    assert ents["render_2d"]["schema_known"] is False
     row = [r for r in wf.workflows(ents) if r["name"] == "molecule at a glance"][0]
-    assert row["missing"] == [] and row["usable"] is False
-    assert row["argument_problems"] == [{"step": 1, "tool": "render_2d",
-                                         "reason": "does not take ['smiles'] (it takes nothing)"}]
+    assert row["missing"] == [] and row["argument_problems"] == [] and row["usable"] is True
+    # y el planificador, efectivamente, no se queja
+    assert wf.plan("molecule at a glance", {"smiles": "CCO"},
+                   Adapter("http://127.0.0.1:1", ents, log=False))["runs"][0]["args"] == {"smiles": "CCO"}
+
+    # El otro sentido: con el esquema DECLARADO, los dos lo rechazan.
+    ents2 = entries(render_2d={"method": "POST", "path": "/api/render/2d", "kind": "local",
+                               "schema_known": True, "required": ["mol"], "optional": []})
+    row2 = [r for r in wf.workflows(ents2) if r["name"] == "molecule at a glance"][0]
+    assert row2["usable"] is False
+    razones = " ".join(b["reason"] for b in row2["argument_problems"])
+    assert "does not take ['smiles']" in razones and "needs ['mol']" in razones
+    with pytest.raises(wf.PlanRejected):
+        wf.plan("molecule at a glance", {"smiles": "CCO"}, Adapter("http://127.0.0.1:1", ents2, log=False))
 
 
 # ------------------------------------------------------------------ 6. what the allowlist does not record
@@ -445,7 +493,75 @@ def test_the_second_level_uses_bioqls_own_route_directory_when_there_is_one():
 
 
 def test_a_compute_step_with_no_recorded_parameters_is_flagged_as_sent_with_no_body():
-    p = wf.plan("screen a library", {}, ad())
-    c = wf.cost(p, entries())
-    assert [s["sent_without_a_body"] for s in c["steps"]] == [True, True, True]
-    assert c["sent_without_a_body"] == 3
+    with _flujo([{"tool": "screening_chembl", "args_from": {}, "why": "x"},
+                 {"tool": "sar_mmp", "args_from": {}, "why": "y"},
+                 {"tool": "screening_chembl", "args_from": {}, "why": "z"}]):
+        p = wf.plan("prueba", {}, ad())
+        c = wf.cost(p, entries())
+        assert [s["sent_without_a_body"] for s in c["steps"]] == [True, True, True]
+        assert c["sent_without_a_body"] == 3
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# "no declara parametros" NO es "no acepta ninguno"  (2026-11-24)
+#
+# Al escribir a mano el esquema de `docking_classical` — que BioQL nunca describio, asi que el modelo tenia que
+# adivinar `smiles` y `pdb_id` entre 502 entradas — aparecio el hueco real de "screen a library": su paso de
+# docking no decia de donde salia el receptor. Parecia completo solo porque la comprobacion no tenia esquema con
+# que verlo.
+#
+# Y al darle esos argumentos, el paso ANTERIOR se marco roto: "screening_chembl does not take ['center','pdb_id']
+# (it takes nothing)" — para dos argumentos que su handler SI lee (`params_seen` los nombra). `Adapter.check` ya
+# hacia esta distincion; esta comprobacion, no. El flujo quedaba inusable por el lado contrario.
+# ---------------------------------------------------------------------------------------------------------------
+def _entrada(**kw):
+    base = {"method": "POST", "path": "/api/x", "kind": "compute"}
+    return al._norm("t", {**base, **kw})
+
+
+def test_ningun_flujo_de_serie_esta_roto():
+    """EL test. Los cuatro flujos que la app ofrece tienen que poder planificarse."""
+    malos = []
+    for w in wf.workflows(entries()):
+        for b in (w.get("missing") or []) + (w.get("argument_problems") or []):
+            malos.append(f"{w['name']} paso {b['step']} ({b['tool']}): {b['reason']}")
+    assert not malos, "flujos roto(s):\n  " + "\n  ".join(malos)
+    assert all(w.get("usable") for w in wf.workflows(entries()))
+
+
+def test_una_entrada_sin_esquema_no_rechaza_un_argumento_real():
+    """`schema_known` falso = DESCONOCIDO. Rechazar ahi es inventarse un contrato que BioQL nunca dio."""
+    ents = {"sin_esquema": _entrada(required=[], optional=[], schema_known=False)}
+    paso = [{"tool": "sin_esquema", "args_from": {"pdb_id": "$seed.pdb_id"}, "why": "x"}]
+    assert _problemas_de(ents, paso) == []
+
+
+def test_una_entrada_con_esquema_si_rechaza_lo_que_no_toma():
+    """Un guardia que nunca falla es el mismo defecto que previene: con esquema declarado tiene que saltar."""
+    ents = {"con_esquema": _entrada(required=["smiles"], optional=[], schema_known=True)}
+    paso = [{"tool": "con_esquema", "args_from": {"smiles": "$seed.smiles", "invented number": "$seed.x"}, "why": "x"}]
+    assert any("does not take ['invented number']" in p for p in _problemas_de(ents, paso))
+
+
+def test_un_argumento_obligatorio_que_el_paso_no_pone_se_sigue_diciendo():
+    """Lo que SI detecto el defecto original. No se puede perder al arreglar lo otro."""
+    ents = {"con_esquema": _entrada(required=["smiles", "pdb_id"], optional=[], schema_known=True)}
+    paso = [{"tool": "con_esquema", "args_from": {"smiles": "$seed.smiles"}, "why": "x"}]
+    assert any("needs ['pdb_id']" in p for p in _problemas_de(ents, paso))
+
+
+def _problemas_de(ents, pasos):
+    """Los problemas que `workflows()` reporta para un flujo de prueba, sin tocar los de serie."""
+    with _flujo(pasos):
+        return [b["reason"] for w in wf.workflows(ents)
+                for b in (w.get("missing") or []) + (w.get("argument_problems") or [])]
+
+
+def test_el_flujo_de_cribado_declara_de_donde_sale_el_receptor():
+    """No se puede acoplar nada sin receptor. Que el flujo lo PIDA es la diferencia entre un hueco declarado y
+    un paso que fallaria al correr."""
+    w = [x for x in wf.workflows(entries()) if x["name"] == "screen a library"][0]
+    assert set(w["seed"]) == {"pdb_id", "center"}
+    paso = [s for s in wf.WORKFLOWS["screen a library"]["steps"] if s["tool"] == "docking_classical"][0]
+    assert paso["args_from"]["pdb_id"] == "$seed.pdb_id"
+    assert paso["args_from"]["smiles"].startswith("$1."), "el ligando sale del cribado, no de la nada"

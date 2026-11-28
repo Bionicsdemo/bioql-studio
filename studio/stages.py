@@ -88,12 +88,12 @@ def pipeline_of(active: object, target: object, created_at: object) -> tuple[str
     want = _norm(target)
     born = _epoch(created_at)
     if not want:
-        return None, "el trabajo no dice target: no hay con que emparejar"
+        return None, "the job names no target: there is nothing to pair it with"
     if born is None:
-        return None, f"el trabajo no trae created_at legible ({created_at!r}): no hay ventana"
+        return None, f"the job carries no readable created_at ({created_at!r}): there is no window"
     pipes = (active or {}).get("active_pipelines") if isinstance(active, dict) else None
     if not isinstance(pipes, dict) or not pipes:
-        return None, "ningun pipeline activo"
+        return None, "no active pipeline"
 
     hits = []
     for pid, p in pipes.items():
@@ -107,11 +107,11 @@ def pipeline_of(active: object, target: object, created_at: object) -> tuple[str
         hits.append(str(p.get("pipeline_id") or pid))
 
     if len(hits) == 1:
-        return hits[0], f"target {want!r} + arranque dentro de la ventana"
+        return hits[0], f"target {want!r} + start inside the window"
     if not hits:
-        return None, f"ningun pipeline activo sobre {want!r} arrancado junto a este trabajo"
+        return None, f"no active pipeline on {want!r} started alongside this job"
     # Dos corridas iguales a la vez: elegir una pondria las etapas de otra en esta linea.
-    return None, f"{len(hits)} pipelines sobre {want!r} en la misma ventana: no se puede decidir"
+    return None, f"{len(hits)} pipelines on {want!r} in the same window: this cannot be decided"
 
 
 def snapshot(progress: object, pipeline_id: str, matched_by: str) -> dict:

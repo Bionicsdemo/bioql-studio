@@ -13,6 +13,8 @@ from pathlib import Path
 import pytest
 
 from studio import claude_tools as ct
+
+_OBSERVADOR = Path.home() / "Documents/Proyectos/Spectrix_BioQL/src/backend"
 from studio import ledger
 from studio.mcp_server import MAX_TEXT, tool_list
 
@@ -152,3 +154,81 @@ def test_the_studio_tools_reach_bioql_through_nothing_of_their_own():
     for bad in ("urllib", "requests", "http.client", "socket", "subprocess", "os.system"):
         assert bad not in src, f"claude_tools.py mentions {bad}"
     assert 'ad.call("recovery_session_id_result"' in src     # the one call it makes, by allowlist name
+
+
+def _linea(tool, by, **kw):
+    import json, time
+    return json.dumps({"tool": tool, "by": by, "t": time.time(), "state": "RESOLVED", **kw})
+
+
+def test_la_ventana_no_se_gasta_en_latidos(studio_home, monkeypatch, tmp_path):
+    """El 2026-11-27 el registro tenia 163 latidos de 200 lineas: la ventana cubria ~20 minutos
+    y el unico `contradicted` del sistema ya habia salido de ella. studio_findings devolvia 0
+    hallazgos mientras by_verdict contaba 1."""
+    f = tmp_path / "ledger.jsonl"
+    lineas = [_linea("peptide_discovery", "claude", verdict="contradicted")]
+    lineas += [_linea("backend_health", "window") for _ in range(300)]   # el latido entierra lo de arriba
+    f.write_text("\n".join(lineas) + "\n")
+    monkeypatch.setattr(ct.ledger, "path_file", lambda: f)
+
+    filas = ct._rows(50)
+    assert filas, "la ventana quedo vacia: todo eran latidos"
+    assert any(r.get("verdict") == "contradicted" for r in filas), \
+        "el hallazgo grave sigue enterrado bajo los latidos"
+    assert not any(ct._es_latido(r) for r in filas)
+
+
+def test_el_pulso_sigue_disponible_a_quien_lo_pida(studio_home, monkeypatch, tmp_path):
+    f = tmp_path / "ledger.jsonl"
+    f.write_text("\n".join(_linea("backend_health", "window") for _ in range(10)) + "\n")
+    monkeypatch.setattr(ct.ledger, "path_file", lambda: f)
+    assert ct._rows(50) == []                       # trabajo: ninguno
+    assert len(ct._rows(50, con_latidos=True)) == 10  # pulso: ahi sigue
+
+
+def test_una_llamada_de_salud_PEDIDA_no_es_un_latido(studio_home, monkeypatch, tmp_path):
+    """Lo que se descarta es el sondeo que emite la ventana sola. Si alguien PIDE el health,
+    eso es trabajo y tiene que constar."""
+    f = tmp_path / "ledger.jsonl"
+    f.write_text(_linea("backend_health", "claude") + "\n")
+    monkeypatch.setattr(ct.ledger, "path_file", lambda: f)
+    assert len(ct._rows(50)) == 1
+
+
+def test_la_herramienta_de_propuestas_esta_registrada():
+    assert "studio_propuestas" in ct.NAMES
+    t = next(x for x in ct.TOOLS if x["name"] == "studio_propuestas")
+    assert "NEVER applies" in t["description"], "la descripcion no dice que no aplica"
+    assert set(t["inputSchema"]["properties"]) == {"gravedad_minima", "firma", "max"}
+
+
+def test_las_propuestas_dicen_que_nada_esta_aplicado(studio_home, monkeypatch, tmp_path):
+    """La tarjeta ensena el comando; ejecutarlo es cosa de una persona."""
+    f = tmp_path / "l.jsonl"
+    f.write_text(
+        json.dumps({"tool": "protenix", "result": {"iptm": 0.18}, "hash": "ab"}) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ct.ledger, "path_file", lambda: f)
+    monkeypatch.setenv("BIOQL_OBSERVER_DIR", str(_OBSERVADOR))
+    r = ct.handle("studio_propuestas", {"gravedad_minima": "media"}, None)
+    assert "NOTHING is applied" in r["note"]
+    assert "do NOT train" in r["note"], "no advierte que una fila sin aval externo no entrena"
+
+
+def test_sin_la_variable_no_finge_que_no_hay_hallazgos(monkeypatch):
+    """'No se pudo mirar' no es 'no hay nada que mirar'."""
+    monkeypatch.delenv("BIOQL_OBSERVER_DIR", raising=False)
+    r = ct._propuestas({})
+    assert r["state"] == "UNRESOLVABLE"
+    assert "rows" not in r, "devolvio filas vacias como si no hubiera hallazgos"
+    assert "nothing could be looked at" in r["note"]
+
+
+def test_sin_backend_la_herramienta_no_finge_un_resultado(monkeypatch):
+    """Si no encuentra el observador es UNRESOLVABLE, no 'no hay hallazgos'."""
+    import importlib
+    monkeypatch.setattr(importlib, "import_module", lambda *_a, **_k: (_ for _ in ()).throw(ImportError("no")))
+    r = ct._propuestas({})
+    assert r.get("state") == "UNRESOLVABLE" or "could not be loaded" in str(r.get("error", ""))
+    assert "rows" not in r, "devolvio filas vacias como si no hubiera hallazgos"

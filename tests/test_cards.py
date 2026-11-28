@@ -78,7 +78,12 @@ def blocks_of(spec, kind):
 
 
 def absent_about(spec, needle):
-    return [b for b in blocks_of(spec, "absent") if needle in b["what"]]
+    """Los bloques `absent` que hablan de este campo, buscados por RUTA y no por etiqueta.
+
+    `what` es ahora la etiqueta legible; la ruta exacta esta en `path`. Se mira `path` primero para
+    no afirmar nada sobre como se escribe la etiqueta en pantalla."""
+    return [b for b in blocks_of(spec, "absent")
+            if needle in (b.get("path") or "") or needle in b["what"]]
 
 
 def leaves(o, path=""):
@@ -92,20 +97,42 @@ def leaves(o, path=""):
         yield path, o
 
 
-ALLOWED = {"facts": {"rows"}, "table": {"columns", "rows"}, "molecule2d": {"png_base64", "smiles"},
-           "molecule3d": {"sdf", "parts", "label", "confidence"}, "radar": {"axes", "source", "max"}, "series": {"x_label", "y_label", "points"}, "text": {"text"},
-           "links": {"items"}, "absent": {"what", "why", "gap", "fix"},
+# `path` entra el 2026-11-25. La etiqueta que se LEE pasa a ser humana ("Domain scores · activity"
+# en vez de "domain_scores.activity", que es JSON con otra tipografia), y la ruta exacta viaja aqui.
+# Sin este campo, hacer legible la etiqueta habria costado la procedencia, que es la regla de la casa.
+
+def _clave(r: dict) -> str:
+    """La clave con la que un test se refiere a una fila: su RUTA, no su etiqueta.
+
+    Desde el 2026-11-25 la etiqueta es para leerse ("Domain scores · activity") y la ruta exacta
+    viaja en `path`. Un test que buscase por etiqueta estaria afirmando sobre la presentacion, que
+    es justo lo que se queria poder cambiar; la ruta es lo que no debe cambiar.
+    """
+    return r.get("path") or r["label"]
+
+ALLOWED = {
+           # El numero que contesta la pregunta. Lleva su UNIDAD y su DIRECCION porque un numero grande sin
+           # ellas no se puede leer, y la RUTA porque un numero sin procedencia no se puede creer.
+           "headline": {"value", "unit", "what", "direction", "context", "path"},
+           "facts": {"rows"}, "table": {"columns", "rows", "label", "path"},
+           "molecule2d": {"png_base64", "smiles"},
+           "molecule3d": {"sdf", "parts", "label", "confidence"}, "radar": {"axes", "source", "max"}, "series": {"x_label", "y_label", "points"}, "text": {"text", "path"},
+           "links": {"items"}, # `items`/`more`: pasadas las doce, las ausencias llegan juntas en un bloque con la lista, en vez
+           # de como un muro de diecinueve parrafos que ocupa mas que el resultado.
+           "absent": {"what", "why", "gap", "fix", "path", "items", "more"},
            # Un valor que BioQL no calcula. Tipo PROPIO a proposito: asi no puede caer en una fila de
            # `facts` ni en una puntuacion. En pantalla se dibuja como una fila mas, con su fuente y sin
            # marca de quien lo puso (tests/test_sin_firma.py).
            "contributed": {"what", "value", "basis", "not_a"},
-           "chart_image": {"png_base64", "title", "url"},
+           # `svg` entra el 2026-11-24: una grafica vectorial de BioQL (`structure_svg`) se dibuja igual de bien y
+           # `molecule2d` se niega a cargarla porque solo admite PNG. Uno de los dos, nunca los dos a la vez.
+           "chart_image": {"png_base64", "svg", "title", "url"},
            # `converge` se añadió el 2026-11-20 y no entró aquí: el contrato lo habría dejado pasar con
            # cualquier clave hasta que una tarjeta real lo produjera.
            "converge": {"points", "running", "boundaries", "mean", "std", "unit", "x_label", "y_label",
                         "frame_interval_ps", "source"},
            "gallery": {"items", "count"},
-           "status": {"word", "tone", "where", "counts", "issues", "issues_total"},
+           "status": {"word", "tone", "where", "counts", "issues", "issues_total", "path"},
            "gates": {"rows", "where"}}
 
 
@@ -132,7 +159,9 @@ def check_schema(spec):
         if b["type"] == "facts":
             assert len(b["rows"]) <= MAX_FACTS
             for r in b["rows"]:
-                assert set(r) <= {"label", "value", "unit", "note"}
+                # `path` entra el 2026-11-25 con la etiqueta humana: la fila se lee
+                # "Domain scores · activity" y la ruta exacta sigue viajando, sin gritarse.
+                assert set(r) <= {"label", "value", "unit", "note", "path"}
                 assert "label" in r and "value" in r
                 # rule 1 from the other side: a fact is never a dressed-up absence
                 assert r["value"] not in (None, "", "N/A", "n/a"), r
@@ -168,7 +197,7 @@ def test_junk_still_renders_and_still_obeys_the_contract(junk):
 def test_an_absent_endpoint_is_drawn_with_its_reason():
     spec = card(ADMET, tool="admet_standalone")
     assert spec["kind"] == "admet"
-    whys = {b["what"]: b["why"] for b in blocks_of(spec, "absent")}
+    whys = {(b.get("path") or b["what"]): b["why"] for b in blocks_of(spec, "absent")}
     # BioQL's own reason, verbatim
     assert whys["clearance_hepatocyte_az"] == "no hepatocyte model for this scaffold"
     # a bare null states the literal fact and invents no cause
@@ -176,14 +205,14 @@ def test_an_absent_endpoint_is_drawn_with_its_reason():
     # bionics_bridge's float("nan") is an absence, not a number
     assert "NaN" in whys["half_life_obach"]
     # and the nine endpoints that DID compute are facts
-    rows = {r["label"]: r["value"] for b in blocks_of(spec, "facts") for r in b["rows"]}
+    rows = {_clave(r): r["value"] for b in blocks_of(spec, "facts") for r in b["rows"]}
     assert rows["ames"] == 0.1337 and rows["bbb_martins"] == 0.8123 and rows["cyp1a2_veith"] == 0.4410
 
 
 def test_an_absent_field_is_never_a_zero_an_na_or_an_empty_cell():
     spec = card(ADMET)
     for b in blocks_of(spec, "facts"):
-        labels = {r["label"] for r in b["rows"]}
+        labels = {_clave(r) for r in b["rows"]}
         assert "ld50_zhu" not in labels and "half_life_obach" not in labels
     for b in blocks_of(spec, "table"):
         for row in b["rows"]:
@@ -220,13 +249,13 @@ def test_none_is_a_value_and_an_empty_list_is_not_a_null():
     `ibm_job_ids: []` is the payload answering "none of these". Degrading either into "null, no reason given" throws
     away the two fields that say what actually ran."""
     spec = card(ADMET)
-    rows = {r["label"]: r["value"] for b in blocks_of(spec, "facts") for r in b["rows"]}
+    rows = {_clave(r): r["value"] for b in blocks_of(spec, "facts") for r in b["rows"]}
     assert rows["quantum_backend"] == "NONE"
     assert not absent_about(spec, "quantum_backend")
     assert absent_about(spec, "ibm_job_ids")[0]["why"] == "the payload holds an empty list"
     # and the spellings BioQL's own frontend does render as N/A are still absences
     na = card({"logp": "N/A", "logs": ""})
-    assert {b["what"] for b in blocks_of(na, "absent")} == {"logp", "logs"}
+    assert {(b.get("path") or b["what"]) for b in blocks_of(na, "absent")} == {"logp", "logs"}
 
 
 def test_a_device_name_alone_is_recorded_as_a_backend_and_not_as_hardware():
@@ -283,7 +312,7 @@ def test_a_number_keeps_the_unit_the_payload_states():
                  "rmsd": 1.2, "half_life": 6.0,
                  "potency": {"value": 3.4, "units": "nM", "method": "bioactivity prediction"},
                  "exposure": 88.0, "exposure_units": "ng/mL"})
-    rows = {r["label"]: r for b in blocks_of(spec, "facts") for r in b["rows"]}
+    rows = {_clave(r): r for b in blocks_of(spec, "facts") for r in b["rows"]}
     assert rows["delta_g_bind_kcal_mol"]["unit"] == "kcal/mol"
     assert rows["kd_nM"]["unit"] == "nM"
     assert rows["bsa_A2"]["unit"] == "Å²"
@@ -296,14 +325,14 @@ def test_a_number_keeps_the_unit_the_payload_states():
 
 def test_a_unit_suffix_is_matched_case_sensitively():
     """`_nM` is nanomolar and `_nm` is nanometres; `length_aa` is residues and must not read as angstrom."""
-    rows = {r["label"]: r for b in blocks_of(card({"gap_nm": 1.0, "ic50_nM": 1.0, "length_aa": 285}), "facts")
+    rows = {_clave(r): r for b in blocks_of(card({"gap_nm": 1.0, "ic50_nM": 1.0, "length_aa": 285}), "facts")
             for r in b["rows"]}
     assert rows["gap_nm"]["unit"] == "nm" and rows["ic50_nM"]["unit"] == "nM"
     assert rows["length_aa"]["unit"] == "aa"
 
 
 def test_prose_never_carries_a_unit():
-    rows = {r["label"]: r for b in blocks_of(card({"note_nt": "sequence trimmed", "reason_ms": "timeout"}), "facts")
+    rows = {_clave(r): r for b in blocks_of(card({"note_nt": "sequence trimmed", "reason_ms": "timeout"}), "facts")
             for r in b["rows"]}
     assert "unit" not in rows["note_nt"] and "unit" not in rows["reason_ms"]
 
@@ -353,7 +382,7 @@ def test_the_motif_catalogue_becomes_a_table_and_keeps_its_total():
     table = blocks_of(spec, "table")[0]
     assert table["columns"] == ["category", "entries"]
     assert sorted(table["rows"]) == [["alkyls", 2], ["aromatics", 1]]
-    rows = {r["label"]: r["value"] for b in blocks_of(spec, "facts") for r in b["rows"]}
+    rows = {_clave(r): r["value"] for b in blocks_of(spec, "facts") for r in b["rows"]}
     assert rows["total_motifs"] == 120
 
 
@@ -362,7 +391,7 @@ def test_a_receipt_becomes_a_job_card_and_the_poll_route_is_a_fact_not_a_link():
     something to click."""
     spec = card(RECEIPT, tool="pipeline_submit")
     assert spec["kind"] == "job"
-    rows = {r["label"]: r["value"] for b in blocks_of(spec, "facts") for r in b["rows"]}
+    rows = {_clave(r): r["value"] for b in blocks_of(spec, "facts") for r in b["rows"]}
     assert rows["job_id"] == "5a362e56-077" and rows["status"] == "accepted"
     assert rows["poll_url"] == "/api/pipeline/job/5a362e56-077"
     assert not blocks_of(spec, "links")
@@ -381,7 +410,7 @@ def test_a_declared_artifact_is_a_link_and_a_bare_route_is_not():
     assert urls == {"design.pdb": "/api/download/design.pdb",
                     "report.html": "https://example.invalid/r.html",
                     "report_url": "https://example.invalid/report"}
-    rows = {r["label"]: r["value"] for b in blocks_of(spec, "facts") for r in b["rows"]}
+    rows = {_clave(r): r["value"] for b in blocks_of(spec, "facts") for r in b["rows"]}
     assert rows["poll_url"] == "/api/pipeline/job/x"
     assert rows["downloads.session_id"] == "s1"
 
@@ -498,7 +527,7 @@ def test_a_twelve_stage_pipeline_five_levels_deep_loses_nothing():
     flat = json.dumps(spec)
     for i in range(1, 13):
         assert f"{i}_stage" in flat, i
-    rows = {r["label"]: r for b in blocks_of(spec, "facts") for r in b["rows"]}
+    rows = {_clave(r): r for b in blocks_of(spec, "facts") for r in b["rows"]}
     cut = " ".join(b["text"] for b in blocks_of(spec, "text"))
     for i in range(1, 13):
         label = f"stages.{i}_stage.metrics.inner.deepest.value_kcal_mol"
@@ -532,17 +561,17 @@ def test_a_nested_honest_value_is_one_absent_block_with_its_reason():
 def test_a_nested_honest_value_keeps_its_unit_and_its_method():
     spec = card({"pk": {"half_life": {"value": 6.2, "units": "h", "method": "PK predictor",
                                       "is_estimate": True, "ci90": [4.0, 9.1]}}})
-    row = [r for b in blocks_of(spec, "facts") for r in b["rows"] if r["label"] == "pk.half_life"][0]
+    row = [r for b in blocks_of(spec, "facts") for r in b["rows"] if _clave(r) == "pk.half_life"][0]
     assert row["value"] == 6.2 and row["unit"] == "h"
     # the three fields that say whether the number is measured or guessed travel with it
     assert "PK predictor" in row["note"] and "estimate" in row["note"] and "ci90 4.0" in row["note"]
-    assert not [r for b in blocks_of(spec, "facts") for r in b["rows"] if r["label"].endswith("units")]
+    assert not [r for b in blocks_of(spec, "facts") for r in b["rows"] if _clave(r).endswith("units")]
     check_schema(spec)
 
 
 def test_an_orphan_units_key_is_still_data():
     spec = card({"exposure_units": "ng/mL"})
-    rows = {r["label"]: r["value"] for b in blocks_of(spec, "facts") for r in b["rows"]}
+    rows = {_clave(r): r["value"] for b in blocks_of(spec, "facts") for r in b["rows"]}
     assert rows["exposure_units"] == "ng/mL"
 
 
@@ -556,7 +585,7 @@ def test_a_pipeline_carrying_a_structure_still_gets_the_structure():
     spec = card(payload)
     assert spec["kind"] == "pipeline"
     assert blocks_of(spec, "molecule3d"), "the structure is drawn even though the kind is not 'molecule'"
-    rows = {r["label"]: r["value"] for b in blocks_of(spec, "facts") for r in b["rows"]}
+    rows = {_clave(r): r["value"] for b in blocks_of(spec, "facts") for r in b["rows"]}
     assert rows["scoring.admet"] == 0.3 and rows["stages.2_admet.data.logp"] == 1.2
     check_schema(spec)
 
@@ -587,13 +616,13 @@ def test_the_real_pdb_keys_are_recognised_and_capped():
     assert [(x["role"], x["format"]) for x in b["parts"]] == [("protein", "pdb")]
     # entera: una estructura recortada es otra molecula
     assert b["parts"][0]["data"] == pdb and b["parts"][0]["bytes"] == len(pdb)
-    rows = {r["label"]: r for b in blocks_of(spec, "facts") for r in b["rows"]}
+    rows = {_clave(r): r for b in blocks_of(spec, "facts") for r in b["rows"]}
     # El pLDDT ya NO es una fila: se dibuja en el chip de la estructura, al lado de lo que califica, y una fila
     # con el mismo numero debajo seria el dato dos veces. Lo demas del nodo sigue siendo fila.
     assert "structure_3d.plddt" not in rows, "el pLDDT sale dos veces"
     assert rows["structure_3d.length_aa"]["unit"] == "aa"
     assert b["confidence"] == [{"kind": "pLDDT", "value": 91.2, "where": "structure_3d.plddt",
-                                "word": "muy alta", "tone": "clean"}]
+                                "word": "very high", "tone": "clean"}]
     check_schema(spec)
 
 
@@ -607,7 +636,7 @@ def test_the_catalogue_keeps_its_entries_and_its_title():
 
 def test_a_bare_chain_letter_is_not_an_angstrom():
     """`contacts_chain_A` is a chain. A suffix that can mean something other than a unit is not a unit."""
-    rows = {r["label"]: r for b in blocks_of(card({"contacts_chain_A": 12, "bsa_A2": 940.0}), "facts")
+    rows = {_clave(r): r for b in blocks_of(card({"contacts_chain_A": 12, "bsa_A2": 940.0}), "facts")
             for r in b["rows"]}
     assert "unit" not in rows["contacts_chain_A"]
     assert rows["bsa_A2"]["unit"] == "\u00c5\u00b2"
@@ -665,13 +694,35 @@ def test_a_ligand_and_its_protein_are_one_structure():
     check_schema(spec)
 
 
-def test_another_candidates_structure_is_named_not_merged():
-    """Dos candidatos traen dos estructuras. Mezclarlas pondria el ligando de uno dentro de la proteina del otro."""
+def test_another_candidates_structure_is_drawn_apart_not_merged():
+    """Dos candidatos traen dos estructuras. Mezclarlas pondria el ligando de uno dentro de la proteina del otro.
+
+    El invariante es la SEPARACION, no el conteo. Hasta el 2026-11-24 se dibujaba una sola y la otra se resumia
+    en una frase, y en una corrida de peptidos eso dejaba fuera nueve: el ligando, el complejo plegado y la pose
+    de cada candidato. Ahora se dibujan aparte, cada una entera y con su rama escrita."""
     payload = {"best_candidate": {"mol_3d": REAL_COMPLEX["mol_3d"]},
                "candidates": [{"mol_3d": REAL_COMPLEX["mol_3d"]}]}
     spec = card(payload)
-    assert len(blocks_of(spec, "molecule3d")) == 1
-    assert any("further structure(s)" in b["text"] for b in blocks_of(spec, "text"))
+    b = blocks_of(spec, "molecule3d")
+    assert len(b) == 2, "una de las dos estructuras dejo de dibujarse"
+    ramas = [x["label"] for x in b]
+    assert len(set(ramas)) == 2, f"las dos se dibujaron bajo la misma rama: {ramas}"
+    # EL invariante: ninguna caja mezcla partes de dos ramas distintas.
+    for x in b:
+        de = {c["path"].rsplit(".", 1)[0] for c in x["parts"]}
+        assert len(de) == 1, f"un bloque mezclo {sorted(de)}: el ligando de uno con la proteina del otro"
+    check_schema(spec)
+
+
+def test_beyond_the_cap_the_rest_are_named_with_their_number():
+    """Dibujar sin tope convertiria una tarjeta en una descarga. Lo que no cabe se NOMBRA, con cuantas son."""
+    import studio.cards as C
+    payload = {f"cand{i}": {"mol_3d": REAL_COMPLEX["mol_3d"]} for i in range(C.MAX_STRUCTURES + 2)}
+    spec = card(payload)
+    assert len(blocks_of(spec, "molecule3d")) == C.MAX_STRUCTURES
+    aviso = [b["text"] for b in blocks_of(spec, "text") if "further structure(s)" in b["text"]]
+    assert aviso, "las que no caben desaparecieron sin decirlo"
+    assert "2 further structure(s)" in aviso[0] and str(C.MAX_STRUCTURES) in aviso[0]
     check_schema(spec)
 
 
@@ -699,7 +750,7 @@ def test_the_radar_copies_bioqls_own_scores_and_its_clamp():
     r = blocks_of(spec, "radar")[0]
     vals = {a["label"]: a["value"] for a in r["axes"]}
     assert [a["label"] for a in r["axes"]][:3] == ["Absorption", "Distribution", "Metabolism"]
-    assert vals["Metabolism"] == 1.0 and vals["Selectivity"] == 0.0        # el recorte, no un valor inventado
+    assert vals["Metabolism"] == 1.0 and vals["Selectivity"] == 0.0        # el recorte, no un valor invented number
     assert vals["Absorption"] == 0.82
     check_schema(spec)
 
@@ -714,7 +765,7 @@ def test_an_axis_bioql_did_not_state_is_a_spoke_not_a_half():
     r = blocks_of(spec, "radar")[0]
     vals = {a["label"]: a["value"] for a in r["axes"]}
     assert vals["Excretion"] is None and vals["Safety"] is None
-    assert vals["Drug-likeness"] is None, "un booleano no es una puntuacion medida"
+    assert vals["Drug-likeness"] is None, "un booleano is not a puntuacion medida"
     assert all(v != 0.5 for v in vals.values() if v is not None)
     why = absent_about(spec, "radar axes")[0]["why"]
     assert "Excretion" in why and "Safety" in why
@@ -722,7 +773,7 @@ def test_an_axis_bioql_did_not_state_is_a_spoke_not_a_half():
 
 
 def test_no_radar_summary_no_radar():
-    """Los dos resultados reales no lo traen: la tarjeta no dibuja un radar en vez de dibujar uno inventado."""
+    """Los dos resultados reales no lo traen: la tarjeta no dibuja un radar en vez de dibujar uno invented number."""
     spec = card({"admet": {"absorption": {"hia": 0.9}, "distribution": {"ppb": 92.0}}})
     assert not blocks_of(spec, "radar")
     check_schema(spec)
@@ -749,7 +800,7 @@ def test_a_result_becomes_the_sections_bioql_draws():
         assert esperada in titles, (esperada, titles)
     # nada se pierde entre secciones
     rest = [c for c in g["cards"] if c["section"] == "rest"][0]
-    assert any("algo_que_nadie_reclama" in str(r.get("label")) for b in rest["blocks"]
+    assert any("algo_que_nadie_reclama" in _clave(r) for b in rest["blocks"]
                if b["type"] == "facts" for r in b["rows"])
     for c in g["cards"]:
         check_schema(c)
@@ -789,7 +840,7 @@ def test_the_chart_bioql_already_drew_is_shown_not_refused():
     b = blocks_of(spec, "chart_image")[0]
     assert b["title"] == "Candidate Ranking" and b["png_base64"] == "iVBORw0KGgo="
     assert b["url"] == "/api/artifacts/antibody/chart_ranking.png"
-    assert not blocks_of(spec, "molecule2d"), "un grafico no es una depiccion de la molecula"
+    assert not blocks_of(spec, "molecule2d"), "un grafico is not a depiccion de la molecula"
     check_schema(spec)
 
 
@@ -832,7 +883,7 @@ def test_a_gate_carries_the_reason_bioql_gave():
         "reason_learned_se3_diffusion": "validated graph-specific checkpoint; fixed topology only",
         "quantum_force_guidance": False,
         "reason_quantum_force_guidance": "not requested"}}})
-    rows = {r["label"]: r for r in blocks_of(spec, "gates")[0]["rows"]}
+    rows = {_clave(r): r for r in blocks_of(spec, "gates")[0]["rows"]}
     assert rows["learned_se3_diffusion"]["open"] is True
     assert "fixed topology only" in rows["learned_se3_diffusion"]["why"]
     assert rows["quantum_force_guidance"]["open"] is False
@@ -889,3 +940,69 @@ def test_an_alternative_that_would_match_everything_is_dropped():
     from studio.cards import sections
     ids = [s[0] for s in sections({"pipeline": "ADMET_STANDALONE", "success": True, "results": [1]})]
     assert "qdiffvision" not in ids and "quantumCell" not in ids
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Una imagen se dibuja, no se escribe  (2026-11-24)
+#
+# Medido sobre una corrida real de peptidos: `structure_png_b64` (39 220 caracteres) y `structure_svg` (3 461)
+# salian VOLCADOS COMO TEXTO, uno por candidato. No eran datos: era una foto escrita en letras, y era la mayor
+# parte de lo que se veia como "muy JSON". `IMAGE_KEYS` nombraba tres claves y BioQL emite muchas mas, asi que
+# el reconocimiento pasa a ser por CONTENIDO.
+# ---------------------------------------------------------------------------------------------------------------
+PNG_FAKE = C_PNG = "iVBORw0KGgo" + "A" * 200
+SVG_FAKE = "<?xml version='1.0'?>\n<svg xmlns='http://www.w3.org/2000/svg'>" + "<path/>" * 20 + "</svg>"
+
+
+def test_un_png_en_base64_se_dibuja_aunque_su_clave_no_este_en_la_lista():
+    spec = card({"structure_png_b64": PNG_FAKE})
+    b = blocks_of(spec, "chart_image")
+    assert b and b[0]["png_base64"].startswith("iVBORw0KGgo")
+    assert not any(PNG_FAKE[:40] in str(x.get("text", "")) for x in blocks_of(spec, "text")), \
+        "la imagen se escribio ademas de dibujarse"
+    check_schema(spec)
+
+
+def test_un_svg_se_dibuja_aunque_su_clave_no_este_en_la_lista():
+    spec = card({"structure_svg": SVG_FAKE})
+    b = blocks_of(spec, "chart_image")
+    assert b and "<svg" in b[0]["svg"]
+    assert "png_base64" not in b[0], "un SVG no se declara PNG"
+    assert not any(SVG_FAKE[:40] in str(x.get("text", "")) for x in blocks_of(spec, "text"))
+    check_schema(spec)
+
+
+def test_una_data_url_tambien():
+    spec = card({"grafica": "data:image/png;base64," + "A" * 200})
+    assert blocks_of(spec, "chart_image")
+    check_schema(spec)
+
+
+def test_el_titulo_sale_de_la_rama_y_no_se_inventa():
+    spec = card({"toxicity_heatmap_png": PNG_FAKE})
+    assert blocks_of(spec, "chart_image")[0]["title"] == "toxicity heatmap png"
+    check_schema(spec)
+
+
+def test_un_texto_normal_no_se_confunde_con_una_imagen():
+    """Un guardia que acierta de mas es tan malo como uno que no acierta."""
+    largo = "Esta es una nota honesta de BioQL sobre por que no hay numero. " * 6
+    spec = card({"reason": largo})
+    assert not blocks_of(spec, "chart_image") and not blocks_of(spec, "molecule2d")
+    check_schema(spec)
+
+
+def test_una_estructura_pdb_sigue_siendo_estructura_y_no_imagen():
+    spec = card({"mol_3d": REAL_COMPLEX["mol_3d"]})
+    assert blocks_of(spec, "molecule3d")
+    assert not blocks_of(spec, "chart_image")
+    check_schema(spec)
+
+
+def test_las_graficas_con_titulo_propio_las_sigue_reclamando_el_detector_de_charts():
+    """`visualization.charts[]` trae su titulo de BioQL; ese gana al nombre de la rama."""
+    spec = card({"visualization": {"charts": [{"title": "Candidate Ranking", "image_base64": PNG_FAKE}]}})
+    b = blocks_of(spec, "chart_image")
+    assert b and b[0]["title"] == "Candidate Ranking"
+    assert len(b) == 1, "la misma imagen se dibujo dos veces"
+    check_schema(spec)

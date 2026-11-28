@@ -58,8 +58,23 @@ def test_a_job_id_while_denying_hardware():
 
 
 def test_mixed_hardware_claims_are_flagged():
-    mixed = {"a": {"is_real_hardware": True, "ibm_job_id": "d0x"}, "b": {"is_real_hardware": False}}
-    assert "hardware_mixed" in {x["code"] for x in verify.check(mixed, provenance(mixed))}
+    """Mezclado SIN prueba es una contradiccion; mezclado CON job id es un resultado compuesto.
+
+    Este test afirmaba que las dos formas eran lo mismo, y con eso tres corridas honestas salieron en
+    rojo el 2026-11-24: una validacion de celula mide el GRN en IBM y la parte metabolica en Aer, cada
+    bloque con su etiqueta y un job id real detras de la parte de hardware. Eso no es que nadie sepa
+    que corrio — es que corrieron dos cosas distintas en dos sitios, y ambas lo dicen.
+
+    Lo que SI queda en rojo es afirmar hardware sin un solo job id que lo respalde."""
+    compuesto = {"a": {"is_real_hardware": True, "ibm_job_id": "d0x"}, "b": {"is_real_hardware": False}}
+    codigos = {x["code"] for x in verify.check(compuesto, provenance(compuesto))}
+    assert "hardware_composite" in codigos
+    assert "hardware_mixed" not in codigos
+    nota = [x for x in verify.check(compuesto, provenance(compuesto)) if x["code"] == "hardware_composite"][0]
+    assert nota["severity"] != "high"
+
+    sin_prueba = {"a": {"is_real_hardware": True}, "b": {"is_real_hardware": False}}
+    assert "hardware_mixed" in {x["code"] for x in verify.check(sin_prueba, provenance(sin_prueba))}
 
 
 def test_determinant_selection_without_the_subspace_fraction():

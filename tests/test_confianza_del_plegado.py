@@ -38,13 +38,13 @@ def bloque3d(spec):
 
 # ------------------------------------------------------------------ las bandas son las publicadas
 @pytest.mark.parametrize("kind,v,palabra,tono", [
-    ("pLDDT", 95.0, "muy alta", "clean"),
-    ("pLDDT", 74.99747276306152, "alta sólo en el esqueleto", "neutral"),   # el valor real de ps-73cb98fc75e9
-    ("pLDDT", 62.0, "baja: bucles no fiables", "concerns"),
-    ("pLDDT", 31.0, "no fiable", "bad"),
-    ("ipTM", 0.91, "interfaz fiable", "clean"),
-    ("ipTM", 0.5658, "interfaz probablemente mal", "bad"),                  # el valor real de 9a261d5c-b6f
-    ("pTM", 0.6513, "plegado global correcto", "clean"),
+    ("pLDDT", 95.0, "very high", "clean"),
+    ("pLDDT", 74.99747276306152, "high in the backbone only", "neutral"),   # el valor real de ps-73cb98fc75e9
+    ("pLDDT", 62.0, "low: loops not reliable", "concerns"),
+    ("pLDDT", 31.0, "not reliable", "bad"),
+    ("ipTM", 0.91, "interface reliable", "clean"),
+    ("ipTM", 0.5658, "interface probably wrong", "bad"),                  # el valor real de 9a261d5c-b6f
+    ("pTM", 0.6513, "global fold correct", "clean"),
 ])
 def test_cada_banda_dice_lo_que_dice_la_escala_publicada(kind, v, palabra, tono):
     assert _conf_band(kind, v) == (palabra, tono)
@@ -101,7 +101,7 @@ def test_una_proteina_si(studio_home):
     spec = cards.card({"paquete": {"protein_pdb": PDB, "plddt": 92.4}})
     b = bloque3d(spec)
     assert b and b["confidence"][0] == {"kind": "pLDDT", "value": 92.4, "where": "paquete.plddt",
-                                        "word": "muy alta", "tone": "clean"}
+                                        "word": "very high", "tone": "clean"}
 
 
 # ------------------------------------------------------------------ y la ventana lo dibuja
@@ -109,7 +109,7 @@ def test_la_ventana_dibuja_el_chip_con_su_ruta():
     js = (Path(__file__).resolve().parent.parent / "app" / "web" / "app.js").read_text()
     i = js.index("(b.confidence || []).forEach")
     cuerpo = js[i:i + 900]
-    assert "escala no declarada" in cuerpo, "un valor sin banda tiene que decir por qué no la tiene"
+    assert "scale not declared" in cuerpo, "un valor sin banda tiene que decir por qué no la tiene"
     assert "BioQL lo trae en" in cuerpo, "no se puede comprobar de dónde salió el número"
     assert "toFixed(1)" in cuerpo and "toFixed(3)" in cuerpo
 

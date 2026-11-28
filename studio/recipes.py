@@ -531,8 +531,8 @@ class Schedules:
             # Esa puerta es suya y sigue existiendo; la de Studio se quito el 2026-11-20. Queda PENDIENTE, no
             # fallida, y no se reintenta sola: un reintento es como una negativa se convierte en una corrida que
             # nadie aprobo.
-            return self._pend(x, ["Claude Code (el runner) pidio la aprobacion de una persona; "
-                                  "esa puerta es suya, no de Studio"], r, said=said)
+            return self._pend(x, ["Claude Code (the runner) asked a person for approval; "
+                                  "that gate is its own, not Studio's"], r, said=said)
         return self._result(x, {"state": "RAN", "by": by, "approved_by": approved_by, "said": _small(said),
                                 "record": _record({"tool": "schedule_run", "state": "RAN", "detail": "",
                                                    "recipe": req["recipe"], "schedule": x.get("id"),

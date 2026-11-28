@@ -18,6 +18,9 @@ class FakeBioQL(BaseHTTPRequestHandler):
     """A stand-in for BioQL's backend: only the shapes the adapter must handle."""
     polls: dict = {}
     submits: list = []
+    # El id del trabajo ANIDADO que el acuse anuncia; una prueba lo cambia para ver que pasa cuando
+    # no se puede seguir.
+    inner: str = ""
     # A test sets this to a real path so the service can compare the process start against its mtime.
     manifest_file: str = ""
 
@@ -72,12 +75,38 @@ class FakeBioQL(BaseHTTPRequestHandler):
             return self._send(200, {"job_id": "j6", "status": "completed", "result_available": False})
         if p == "/api/pipeline/job/j7":          # a receipt with no job id to follow is not a result
             return self._send(200, {"status": "accepted"})
+        # --- docking: el trabajo EXTERIOR termina en cuanto el POST contesta, y deja un ACUSE dentro ---
+        # Esta es la forma exacta que devolvio el VM el 2026-11-24, incluido el acuse como TEXTO en
+        # `result.body` y el 202 guardado en `http_error`.
+        if p.startswith("/api/pipeline/job/dockwrap"):
+            inner = FakeBioQL.inner or "dock-abc123"
+            return self._send(200, {"job_id": "dockwrap", "status": "completed", "result": {
+                "body": json.dumps({"job_id": inner, "status": "submitted",
+                                    "message": f"Docking job submitted for CCO against 1M17"}) + "\n",
+                "http_error": 202}})
+        if p == "/api/docking/status/dock-abc123":
+            n = FakeBioQL.polls.get("dock", 0) + 1
+            FakeBioQL.polls["dock"] = n
+            if n < 2:
+                return self._send(200, {"job_id": "dock-abc123", "status": "running", "elapsed_seconds": 3.1})
+            return self._send(200, {"job_id": "dock-abc123", "status": "completed", "result": {
+                "pdb_id": "1M17", "smiles": "CCO", "vina_version": "AutoDock Vina v1.2.5",
+                "poses": [{"rank": 1, "vina_score_kcal": -8.663, "rmsd_lb": 0.0},
+                          {"rank": 2, "vina_score_kcal": -8.461, "rmsd_lb": 4.211}],
+                "ibm_job_ids": [],
+                "quantum_refinement": {"available": False,
+                                       "reason": "quantum refinement not requested; it submits a real job to IBM"}}})
+        if p == "/api/docking/status/dock-fallo":
+            return self._send(200, {"job_id": "dock-fallo", "status": "failed",
+                                    "error": "Vina produced no poses - check receptor/ligand/box"})
+        if p.startswith("/api/docking/status/"):   # un trabajo que BioQL acepto y ya no sabe seguir
+            return self._send(404, {"error": f"Job {p.rsplit('/', 1)[-1]} not found", "status": "error"})
         if p == "/api/system/manifest":
             # BioQL's real shape, including the defect the manifest page exists to not repeat: the SAME sentence
-            # ("editar la copia del repo no cambia nada en esta ruta") is stamped on a diverged module whether the
+            # ("editing the repo copy changes nothing en esta ruta") is stamped on a diverged module whether the
             # live copy is the repo one or the shadow one. `repo_wins` below has origin "promoted", so for that row
             # BioQL's own executed_from contradicts its own sentence.
-            back = "editar la copia del repo no cambia nada en esta ruta"
+            back = "editing the repo copy changes nothing en esta ruta"
             return self._send(200, {
                 "available": True, "pid": os.getpid(), "python": "3.12.7",
                 "promoted_dir": "/repo/src/backend", "shadow_dir": "/opt/bioql",
@@ -141,6 +170,7 @@ def fake_log():
 @pytest.fixture
 def fake_bioql():
     FakeBioQL.polls, FakeBioQL.submits, FakeBioQL.manifest_file = {}, [], ""
+    FakeBioQL.inner = ""
     srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeBioQL)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()

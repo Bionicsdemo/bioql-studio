@@ -1,7 +1,7 @@
 """Las etapas vivas: el emparejamiento de los dos ids, y que nunca se invente una etapa.
 
 Los cuerpos de aqui son los MEDIDOS en una corrida viva de PEPTIDE_DISCOVERY el 2026-11-19 a
-las 18:21 (job `9df671b5-931`, pipeline `deade7a0-509`, target PD-L1), no inventados: es el
+las 18:21 (job `9df671b5-931`, pipeline `deade7a0-509`, target PD-L1), no invented numbers: es el
 caso que el modulo existe para resolver.
 """
 from __future__ import annotations
@@ -45,7 +45,7 @@ def test_dos_corridas_iguales_a_la_vez_no_se_adivinan():
         "pipeline_id": "otra-999", "start_time": "2026-11-19T18:21:05.000000"}
     pid, why = stages.pipeline_of(dos, JOB["target"], JOB["created_at"])
     assert pid is None
-    assert "no se puede decidir" in why
+    assert "this cannot be decided" in why
 
 
 def test_otra_diana_no_empareja():
@@ -61,7 +61,7 @@ def test_fuera_de_la_ventana_no_empareja():
 
 def test_sin_pipelines_activos_es_ausencia_con_causa():
     pid, why = stages.pipeline_of({"active_pipelines": {}}, "PD-L1", JOB["created_at"])
-    assert pid is None and "ningun pipeline activo" in why
+    assert pid is None and "no active pipeline" in why
 
 
 @pytest.mark.parametrize("bad", [None, {}, {"active_pipelines": None}, {"active_pipelines": [1, 2]}, "texto"])
@@ -73,7 +73,7 @@ def test_un_cuerpo_raro_no_revienta(bad):
 def test_created_at_ilegible_no_empareja_con_1970():
     """Una fecha que no se puede leer debe ser None, nunca 0: 0 cae en 1970 y la ventana
     [1970-10s, 1970+180s] no emparejaria nada... salvo un start_time igual de roto."""
-    assert stages._epoch("no es una fecha") is None
+    assert stages._epoch("is not a fecha") is None
     assert stages._epoch(None) is None
     assert stages._epoch("") is None
     pid, why = stages.pipeline_of(ACTIVE, "PD-L1", "ayer por la tarde")
@@ -104,8 +104,8 @@ def test_el_parte_de_un_cuerpo_vacio_no_fabrica_totales():
 
 
 def test_sin_etapas_localizables_lleva_la_causa():
-    u = stages.unavailable("ningun pipeline activo")
-    assert u["stages"] == [] and u["stages_unavailable"] == "ningun pipeline activo"
+    u = stages.unavailable("no active pipeline")
+    assert u["stages"] == [] and u["stages_unavailable"] == "no active pipeline"
 
 
 def test_publicar_leer_y_borrar(tmp_path, monkeypatch):

@@ -6,7 +6,7 @@ que su propia fuente llama *"provably disjoint from training"*. Y trae el AUC de
 
 Eso cambia qué hay que dibujar. Un número sin su conjunto conformal es una opinión; con él se sabe algo mucho
 más útil: **cuándo el modelo se niega a decidir**. Un `prediction_set` con las dos clases dentro (`[0, 1]`) es
-el modelo diciendo "a esta molécula no llego", y leer su `p_positive` como si fuera una predicción es
+el modelo diciendo "it never reached this molecule", y leer su `p_positive` como si fuera una predicción es
 exactamente el defecto de los tres estados — un valor plausible en lugar de pararse — pero dentro de la ciencia.
 Así que la fila lo dice en su propia columna, no en una nota al pie.
 
@@ -23,8 +23,8 @@ import math
 from typing import Any
 
 GROUPS = ("absorption", "distribution", "metabolism", "excretion", "toxicity")
-GROUP_ES = {"absorption": "absorción", "distribution": "distribución", "metabolism": "metabolismo",
-            "excretion": "excreción", "toxicity": "toxicidad"}
+GROUP_ES = {"absorption": "absorption", "distribution": "distribution", "metabolism": "metabolism",
+            "excretion": "excretion", "toxicity": "toxicity"}
 MAX_ROWS = 60
 
 
@@ -44,19 +44,19 @@ def _conformal_call(conf: dict) -> tuple[str, str]:
     """(veredicto, por qué). El conjunto manda sobre la etiqueta: una etiqueta bonita con las dos clases dentro
     sigue siendo una negativa a decidir."""
     if not isinstance(conf, dict) or not conf:
-        return "sin calibrar", "el endpoint no trae conjunto conformal"
+        return "NOT CALIBRATED", "the endpoint carries no conformal set"
     ps = conf.get("prediction_set")
     if isinstance(ps, list):
         if len(ps) > 1:
-            return "AMBIGUO", (f"el conjunto conformal contiene {ps}: a {conf.get('target_coverage', '?')} de "
-                               f"cobertura el modelo no distingue, y su p={conf.get('p_positive')} no es una "
-                               f"predicción")
+            return "AMBIGUOUS", (f"the conformal set holds {ps}: at {conf.get('target_coverage', '?')} "
+                               f"coverage the model cannot tell them apart, and its p={conf.get('p_positive')} is not a "
+                               f"prediction")
         if len(ps) == 0:
-            return "AMBIGUO", "el conjunto conformal salió vacío: ninguna clase alcanza la cobertura pedida"
+            return "AMBIGUOUS", "the conformal set came back empty: no class reaches the requested coverage"
     if conf.get("ambiguous") is True:
-        return "AMBIGUO", "el motor lo marca ambiguo"
+        return "AMBIGUOUS", "the engine marks it ambiguous"
     lab = str(conf.get("interpretation") or "").strip()
-    return (lab or "con confianza"), ""
+    return (lab or "with confidence"), ""
 
 
 def _endpoint_rows(arm: dict) -> tuple[list[list], list[str], dict]:
@@ -78,7 +78,7 @@ def _endpoint_rows(arm: dict) -> tuple[list[list], list[str], dict]:
             v = e.get("validation") if isinstance(e.get("validation"), dict) else {}
             conf = v.get("conformal") if isinstance(v.get("conformal"), dict) else {}
             verdict, why = _conformal_call(conf)
-            if verdict == "AMBIGUO":
+            if verdict == "AMBIGUOUS":
                 ambiguos.append(f"{label} — {why}")
             meas = v.get("measured") if isinstance(v.get("measured"), dict) else {}
             mets = meas.get("all_metrics") if isinstance(meas.get("all_metrics"), dict) else {}
@@ -87,10 +87,10 @@ def _endpoint_rows(arm: dict) -> tuple[list[list], list[str], dict]:
                          str(interp) if interp is not None else "—",
                          verdict, _fmt(auc) if _num(auc) else "—"])
             if not cal and conf:
-                cal = {"objetivo": conf.get("target_coverage"),
-                       "empírica": conf.get("empirical_coverage_test"),
-                       "fuente": conf.get("calibration_source"),
-                       "método": conf.get("method")}
+                cal = {"target": conf.get("target_coverage"),
+                       "empirical": conf.get("empirical_coverage_test"),
+                       "source": conf.get("calibration_source"),
+                       "method": conf.get("method")}
     return rows, ambiguos, cal
 
 
@@ -137,9 +137,9 @@ def admet_blocks(payload: Any, consumed: set[str]) -> list[dict]:
         ran_q = h.get("ran_quantum")
         if iguales:
             # Lo importante va arriba, no al pie: no son dos métodos.
-            out.append({"type": "status", "word": "UN BRAZO", "tone": "warn",
-                        "where": "`admet_classical` y `admet_quantum` son idénticos campo a campo: es el mismo "
-                                  "cálculo bajo dos nombres, no dos métodos"})
+            out.append({"type": "status", "word": "ONE ARM", "tone": "warn",
+                        "where": "`admet_classical` and `admet_quantum` are identical field by field: this is one "
+                                  "calculation under two names, not two methods"})
             motivo = []
             if ran_q is False:
                 motivo.append("`ran_quantum: false`")
@@ -147,26 +147,26 @@ def admet_blocks(payload: Any, consumed: set[str]) -> list[dict]:
             if qe:
                 motivo.append(f"`quantum_engine: {qe[:60]}`")
             if motivo:
-                out.append({"type": "text", "text": "Lo que BioQL dice de ese brazo: " + " · ".join(motivo)})
+                out.append({"type": "text", "text": "What BioQL says about that arm: " + " · ".join(motivo)})
         elif classical and quantum:
-            out.append({"type": "status", "word": "DOS BRAZOS", "tone": "good",
-                        "where": "los dos brazos difieren: la comparación significa algo"})
+            out.append({"type": "status", "word": "TWO ARMS", "tone": "good",
+                        "where": "the two arms differ: the comparison means something"})
 
         arm = classical or quantum
         rows, ambiguos, cal = _endpoint_rows(arm)
         if rows:
             out.append({"type": "table",
-                        "columns": ["grupo", "endpoint", "valor", "lectura", "conformal", "AUC test"],
+                        "columns": ["group", "endpoint", "value", "reading", "conformal", "test AUC"],
                         "rows": rows[:MAX_ROWS]})
         if ambiguos:
             # Una ausencia de decisión no es una decisión. Se nombran una por una.
-            out.append({"type": "absent", "what": f"{len(ambiguos)} endpoint(s) sin decisión conformal",
+            out.append({"type": "absent", "what": f"{len(ambiguos)} endpoint(s) with no conformal decision",
                         "why": " · ".join(ambiguos[:6])})
-        if cal.get("objetivo") is not None or cal.get("empírica") is not None:
-            filas = [{"label": "cobertura objetivo", "value": _fmt(cal.get("objetivo"))},
-                     {"label": "cobertura empírica medida", "value": _fmt(cal.get("empírica"))}]
-            if cal.get("fuente"):
-                filas.append({"label": "calibrado contra", "value": str(cal["fuente"])[:140]})
+        if cal.get("target") is not None or cal.get("empirical") is not None:
+            filas = [{"label": "target coverage", "value": _fmt(cal.get("target"))},
+                     {"label": "measured empirical coverage", "value": _fmt(cal.get("empirical"))}]
+            if cal.get("source"):
+                filas.append({"label": "calibrated against", "value": str(cal["source"])[:140]})
             out.append({"type": "facts", "rows": filas})
 
         if not iguales and classical and quantum:
@@ -175,7 +175,7 @@ def admet_blocks(payload: Any, consumed: set[str]) -> list[dict]:
             porq = {r[1]: r[2] for r in rq}
             dif = [[r[0], r[1], r[2], porq.get(r[1], "—")] for r in rc if porq.get(r[1], "—") != r[2]]
             if dif:
-                out.append({"type": "table", "columns": ["grupo", "endpoint", "clásico", "cuántico"],
+                out.append({"type": "table", "columns": ["group", "endpoint", "classical", "quantum"],
                             "rows": dif[:MAX_ROWS]})
         # El subarbol ENTERO: ya esta dibujado arriba, con sus unidades y su conformal. Dejarlo sin marcar hacia
         # que el recorrido generico lo volcara otra vez endpoint por endpoint -- 27 bloques repetidos medidos.

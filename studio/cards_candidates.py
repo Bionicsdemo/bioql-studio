@@ -32,20 +32,20 @@ CONTAINERS = ("candidates", "ranked_candidates", "hits", "molecules")
 
 # Qué se enseña debajo del dibujo, en este orden. (clave(s), etiqueta, unidad)
 NUMBERS: tuple[tuple[tuple[str, ...], str, str], ...] = (
-    (("composite_score", "score"), "puntuación", ""),
-    (("drug_candidate_class",), "clase", ""),
-    (("final_rank", "rank"), "puesto", ""),
-    (("molecular_weight_da", "mw"), "peso", "Da"),
+    (("composite_score", "score"), "composite score", ""),
+    (("drug_candidate_class",), "class", ""),
+    (("final_rank", "rank"), "rank", ""),
+    (("molecular_weight_da", "mw"), "weight", "Da"),
     (("qed",), "QED", ""),
     (("sa", "sascore", "sa_score"), "SAscore", ""),
     (("docking_kcal_mol",), "docking", "kcal/mol"),
-    (("binding_affinity_kcal_honest", "binding_affinity_kcal"), "ΔG unión", "kcal/mol"),
+    (("binding_affinity_kcal_honest", "binding_affinity_kcal"), "ΔG binding", "kcal/mol"),
     (("binding_confidence_iptm", "iptm"), "ipTM", ""),
-    (("serum_half_life_hours",), "t½ suero", "h"),
-    (("net_charge",), "carga", ""),
-    (("aggregation_risk",), "agregación", ""),
-    (("protease_resistance",), "proteasas", ""),
-    (("manufacturability",), "fabricable", ""),
+    (("serum_half_life_hours",), "serum t½", "h"),
+    (("net_charge",), "net charge", ""),
+    (("aggregation_risk",), "aggregation", ""),
+    (("protease_resistance",), "proteases", ""),
+    (("manufacturability",), "manufacturable", ""),
 )
 
 
@@ -63,7 +63,7 @@ def _honest(v: Any) -> tuple[Any, str | None]:
                 r = v.get(k)
                 if isinstance(r, str) and r.strip():
                     return None, r.strip()
-            return None, "nulo en el resultado, sin razón"
+            return None, "null in the result, with no reason"
         return val, None
     return v, None
 
@@ -116,7 +116,7 @@ def _item(c: dict, i: int) -> dict | None:
             break
     banda = _band(c)
     if banda:
-        rows.append({"label": "síntesis", "value": banda})
+        rows.append({"label": "synthesis", "value": banda})
     if rows:
         item["rows"] = rows[:10]
     if gaps:
@@ -155,20 +155,20 @@ def candidate_blocks(payload: Any, consumed: set[str]) -> list[dict]:
         out.append({"type": "gallery", "items": items, "count": len(lst)})
         if len(lst) > MAX_CANDIDATES:
             out.append({"type": "text",
-                        "text": f"{len(lst) - MAX_CANDIDATES} de {len(lst)} candidatos no se dibujan aquí; "
-                                f"están todos en el resultado"})
+                        "text": f"{len(lst) - MAX_CANDIDATES} of {len(lst)} candidates are not drawn here; "
+                                f"all of them are in the result"})
         if con_dibujo < len(items):
-            out.append({"type": "absent", "what": f"{len(items) - con_dibujo} dibujo(s) de {len(items)}",
-                        "why": "esos candidatos no traen `structure_svg` ni PNG; la ventana puede pedirle el "
-                               "dibujo a BioQL desde su SMILES, y lo que no hace es inventar una estructura"})
+            out.append({"type": "absent", "what": f"{len(items) - con_dibujo} depiction(s) of {len(items)}",
+                        "why": "those candidates carry no `structure_svg` and no PNG; the window can ask BioQL to "
+                               "draw them from their SMILES, and what it will not do is invent a structure"})
         if sin_banda:
             # La trampa de MoleculeStructuresCard, al revés: no declarar banda no es "no sintetizable".
-            out.append({"type": "absent", "what": f"síntesis de {sin_banda} candidato(s)",
-                        "why": "no declaran banda de sintetizabilidad; se cuentan aparte y no como "
-                               "'no sintetizables', que es una ausencia disfrazada de veredicto"})
+            out.append({"type": "absent", "what": f"synthesis band for {sin_banda} candidate(s)",
+                        "why": "declare no synthesizability band; they are counted separately and NOT as "
+                               "'not synthesizable', which would be an absence dressed up as a verdict"})
         huecos = [g for it in items for g in it.get("gaps", [])]
         if huecos:
-            out.append({"type": "absent", "what": "números que el resultado nombra y no midió",
+            out.append({"type": "absent", "what": "numbers the result names and did not measure",
                         "why": " · ".join(huecos[:6])})
         consumed.add(path)
     return out

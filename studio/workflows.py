@@ -332,12 +332,20 @@ WORKFLOWS: dict[str, dict] = {
         "criteria": ["a library is screened and the hits are named",
                      "the hits are docked",
                      "the series is explained by matched pairs rather than by one number"],
-        "seed": [],
+        # El receptor y el centro de la caja son del QUE PREGUNTA, no de ningun paso: no se puede acoplar
+        # nada sin ellos, y hasta el 2026-11-24 este flujo no decia de donde salian. Parecia completo solo
+        # porque la entrada de `docking_classical` no declaraba sus parametros, asi que la comprobacion de
+        # pasos no tenia con que verlo. Al escribir el esquema a mano, el hueco aparecio -- y esto es el
+        # hueco, no el error.
+        "seed": ["pdb_id", "center"],
         "steps": [
-            {"tool": "screening_chembl", "args_from": {},
+            {"tool": "screening_chembl", "args_from": {"pdb_id": "$seed.pdb_id", "center": "$seed.center"},
              "why": "the library pass BioQL's screening pane runs"},
-            {"tool": "docking_classical", "args_from": {},
-             "why": "dock the survivors with the classical arm, which is the one that is hard to beat"},
+            {"tool": "docking_classical",
+             "args_from": {"smiles": "$1.value.result.top_hits[0].smiles",
+                           "pdb_id": "$seed.pdb_id", "center": "$seed.center"},
+             "why": "dock the survivor again on its own, with the classical arm, which is the one that is "
+                    "hard to beat"},
             {"tool": "sar_mmp", "args_from": {},
              "why": "matched molecular pairs: what actually changed activity, not a ranking"},
         ],
@@ -391,7 +399,13 @@ def workflows(entries: dict[str, dict] | None = None) -> list[dict]:
             # not offer a workflow `plan()` will reject.
             keys = set(s["args_from"]) | set(s.get("args") or {})
             allowed = set(e["required"]) | set(e["optional"]) | set(al.PARAM.findall(e["path"]))
-            extra = sorted(keys - allowed)
+            # `schema_known` falso significa DESCONOCIDO, no "no acepta nada". Es la misma distincion que
+            # `Adapter.check` ya hacia y esta comprobacion no: aqui, una entrada que BioQL nunca describio
+            # daba "does not take ['center', 'pdb_id'] (it takes nothing)" para argumentos que su handler SI
+            # lee (`params_seen` los nombra). El efecto medido el 2026-11-24: al declarar el esquema de
+            # `docking_classical` a mano, dar al paso los argumentos que pedia marco el paso ANTERIOR como
+            # roto, y el flujo seguia inusable por el lado contrario.
+            extra = sorted(keys - allowed) if e["schema_known"] else []
             short = sorted(k for k in e["required"] if k not in keys)
             if extra:
                 argued.append({"step": i, "tool": s["tool"],

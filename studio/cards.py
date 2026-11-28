@@ -142,7 +142,7 @@ def _rol_por_contenido(role: str, fmt: str, text: str) -> str:
     (`protein|complex|pocket`) de ligando (`ligand|molecule`) y al receptor lo
     trata como cadena. Un ligando de 21 átomos sin esqueleto peptídico dibujado
     como proteína sale vacío o deformado -- y eso no se lee como un fallo, se lee
-    como "esta molécula no tiene estructura".
+    como "this molecule has no structure".
 
     La regla es del contenido: un PDB SIN un solo registro `ATOM  ` y con
     `HETATM` no es una proteína. Vale para cualquier ligando, no solo para los
@@ -486,7 +486,7 @@ def _text_block(s: str, label: str = "") -> dict:
         return {"type": "text", "text": body}
     if not _parece_ruta(label):
         # Ya es una frase escrita para leerse: pasarla por `_humano` la desfigura. Paso el 2026-11-25
-        # con "lo que este numero NO es", el descargo del motor de MD, que salio como
+        # con "what this number is NOT", el descargo del motor de MD, que salio como
         # "Lo que este numero no es" — y con una frase que avisa de lo que un numero NO es, cambiarle
         # las mayusculas es cambiarle el enfasis.
         return {"type": "text", "text": f"{label}: {body}"}
@@ -698,9 +698,9 @@ class _Draw:
             if first is not None and first != label:
                 # Se anotan y se dicen JUNTAS al final: treinta y siete avisos de copia intercalados son el
                 # mismo ruido que se acaba de quitar, con otra forma.
-                self.copies.append((label or "esta rama", first))
+                self.copies.append((label or "this branch", first))
                 return
-            self.seen[fp] = label or "la raiz"
+            self.seen[fp] = label or "the root"
 
         if isinstance(value, dict):
             for k, v in value.items():
@@ -841,7 +841,7 @@ class _Draw:
             else:
                 nombres = [n for n, _ in campos]
                 out.append({"type": "absent",
-                            "what": f"{len(nombres)} campo(s): " + ", ".join(nombres[:3])
+                            "what": f"{len(nombres)} field(s): " + ", ".join(nombres[:3])
                                     + (" …" if len(nombres) > 3 else ""),
                             "why": why})
         if len(porque) > MAX_FACTS:
@@ -862,20 +862,20 @@ class _Draw:
         for g in mudas:
             ruta = str(g.get("path") or g.get("what") or "payload")
             rama, _, hoja = ruta.rpartition(".")
-            grupos.setdefault(rama or "el resultado", []).append(hoja or ruta)
+            grupos.setdefault(rama or "the result", []).append(hoja or ruta)
         for rama, hojas in list(grupos.items())[:8]:
             # El nombre de la rama tambien se lee: "en validations.metabolic_route" era la ultima
             # ruta cruda que quedaba en pantalla tras el cambio del 2026-11-25.
             rama_etq = _humano(rama) if _parece_ruta(rama) else rama
             out.append({"type": "absent",
-                        "what": f"{len(hojas)} campo(s) vacio(s) en {rama_etq or rama}",
+                        "what": f"{len(hojas)} empty field(s) in {rama_etq or rama}",
                         "path": rama,
-                        "why": "sin valor y sin razon en el resultado: " + ", ".join(hojas[:10])
-                               + (f" y {len(hojas) - 10} mas" if len(hojas) > 10 else "")})
+                        "why": "no value and no reason in the result: " + ", ".join(hojas[:10])
+                               + (f" and {len(hojas) - 10} more" if len(hojas) > 10 else "")})
         if len(grupos) > 8:
             otras = sum(len(v) for v in list(grupos.values())[8:])
             out.append({"type": "text",
-                        "text": f"{otras} campo(s) vacio(s) mas, en {len(grupos) - 8} rama(s) no listadas"})
+                        "text": f"{otras} more empty field(s), in {len(grupos) - 8} branch(es) not listed"})
         return out
 
     def out(self) -> list[dict]:
@@ -887,9 +887,9 @@ class _Draw:
         if self.copies:
             muestra = "; ".join(f"{a} = {b}" for a, b in self.copies[:6])
             out.append({"type": "text",
-                        "text": f"{len(self.copies)} rama(s) del resultado son copia literal de otra y se "
-                                f"dibujan una vez: {muestra}"
-                                + (f"; y {len(self.copies) - 6} mas" if len(self.copies) > 6 else "")})
+                        "text": f"{len(self.copies)} branch(es) of the result are a verbatim copy of another and are "
+                                f"drawn once: {muestra}"
+                                + (f"; and {len(self.copies) - 6} more" if len(self.copies) > 6 else "")})
         if self.dropped_rows:
             out.append(_cut("this payload", self.dropped_rows, self.dropped_rows + len(self.rows), MAX_FACTS,
                             "facts"))
@@ -1072,7 +1072,7 @@ def _status_blocks(payload: Any, consumed: set[str]) -> list[dict]:
         # Un veredicto SIN ruta es el de la corrida entera, y ponerle "result" dejaba la linea en
         # "completed · result", que no informa de nada: la tarjeta ya se titula con lo que es. Se nombra lo
         # que de verdad terminó.
-        donde = (_humano(path) if path and _parece_ruta(path) else path) or "la corrida"
+        donde = (_humano(path) if path and _parece_ruta(path) else path) or "the run"
         block: dict = {"type": "status", "word": word.strip(), "tone": tone, "where": donde}
         if path:
             block["path"] = path
@@ -1154,27 +1154,27 @@ def _conf_band(kind: str, v: float) -> tuple[str, str] | None:
         if v <= 1.0:
             return None                                   # escala ambigua: 0-1 o un 0,75 sobre 100
         if v >= 90:
-            return "muy alta", "clean"
+            return "very high", "clean"
         if v >= 70:
             # Verde sólo por encima de 90. Entre 70 y 90 AlphaFold dice "confident", que significa esqueleto
             # correcto y bucles y cadenas laterales no: un acople en un bucle de aquí no quiere decir nada, así
             # que la ventana no lo pinta de verde.
-            return "alta sólo en el esqueleto", "neutral"
+            return "high in the backbone only", "neutral"
         if v >= 50:
-            return "baja: bucles no fiables", "concerns"
-        return "no fiable", "bad"
+            return "low: loops not reliable", "concerns"
+        return "not reliable", "bad"
     if kind == "ipTM":
         if v > 1.0:
             return None
         if v >= 0.8:
-            return "interfaz fiable", "clean"
+            return "interface reliable", "clean"
         if v >= 0.6:
-            return "interfaz incierta", "concerns"
-        return "interfaz probablemente mal", "bad"
+            return "interface uncertain", "concerns"
+        return "interface probably wrong", "bad"
     if kind == "pTM":
         if v > 1.0:
             return None
-        return ("plegado global correcto", "clean") if v >= 0.5 else ("plegado global dudoso", "concerns")
+        return ("global fold correct", "clean") if v >= 0.5 else ("global fold doubtful", "concerns")
     return None
 
 
@@ -1350,8 +1350,8 @@ def _md_ensemble_blocks(payload: Any, consumed: set[str]) -> list[dict]:
         dropped = len(raw) - len(dgs)
         if len(dgs) < 2:
             out.append({"type": "absent", "what": here,
-                        "why": f"{len(dgs)} fotograma(s) utilizable(s) de {len(raw)}: hacen falta dos para "
-                               f"decir nada sobre convergencia"})
+                        "why": f"{len(dgs)} usable frame(s) of {len(raw)}: two are needed before anything "
+                               f"can be said about convergence"})
             consumed.add(here)
             continue
         run, acc = [], 0.0
@@ -1372,7 +1372,7 @@ def _md_ensemble_blocks(payload: Any, consumed: set[str]) -> list[dict]:
             "points": [[i, round(v, 3)] for i, v in enumerate(dgs)],
             "running": [[i, v] for i, v in enumerate(run)],
             "boundaries": bounds,
-            "x_label": "fotograma",
+            "x_label": "frame",
             "y_label": holder.get("method") or "MM-GBSA ΔG",
         }
         for key in ("dg_mean_kcal", "dg_std_kcal"):
@@ -1384,19 +1384,19 @@ def _md_ensemble_blocks(payload: Any, consumed: set[str]) -> list[dict]:
             block["frame_interval_ps"] = float(ps)
         out.append(block)
         if dropped:
-            out.append({"type": "absent", "what": f"{here} (fotogramas sin numero)",
-                        "why": f"{dropped} de {len(raw)} no son un numero y no se dibujan: un hueco rellenado "
-                               f"con la media seria una muestra que nadie tomo"})
+            out.append({"type": "absent", "what": f"{here} (frames with no number)",
+                        "why": f"{dropped} de {len(raw)} are not a number and are not drawn: a gap filled "
+                               f"with the mean would be a sample nobody took"})
         if bounds:
             out.append(_text_block(
-                f"{len(bounds) + 1} replicas independientes, no una trayectoria seguida de "
-                f"{len(dgs)} fotogramas: las fronteras van marcadas y el eje es el fotograma, no el tiempo"))
+                f"{len(bounds) + 1} independent replicas, not one trajectory followed over "
+                f"{len(dgs)} frames: the boundaries are marked and the axis is the frame, not time"))
         if holder.get("stopped_early"):
-            out.append({"type": "absent", "what": f"{path or 'la simulacion'} (parada antes de tiempo)",
-                        "why": str(holder.get("stop_reason") or "el motor no dijo por que")[:400]})
+            out.append({"type": "absent", "what": f"{path or 'the simulation'} (stopped early)",
+                        "why": str(holder.get("stop_reason") or "the engine did not say why")[:400]})
         note = holder.get("disclaimer")
         if isinstance(note, str) and note.strip():
-            out.append(_text_block(note.strip()[:700], "lo que este numero NO es"))
+            out.append(_text_block(note.strip()[:700], "what this number is NOT"))
         consumed.add(here)
     return out
 
@@ -1534,7 +1534,7 @@ def _title_of(payload: Any, kind: str, tool: str | None) -> tuple[str, str | Non
 #   ->  <text: volcado de PDBQT donde vive "VINA RESULT: -9.158">  ->  <table poses>  ->  2 tablas GRN
 #   ->  7 x <text>  ->  15 x <absent>  ->  3 notas al pie
 #
-# El numero que contesta la pregunta —-9,158 kcal/mol, la mejor de 9 poses— estaba dentro de un volcado, en
+# El numero que contesta la pregunta —-9,158 kcal/mol, best of 9 poses— estaba dentro de un volcado, en
 # el septimo bloque, despues de cuatro ausencias y de los parametros de configuracion. No faltaban datos:
 # faltaba jerarquia. Un investigador tiene que encontrar la respuesta, y encontrarla no es su trabajo.
 #
@@ -1549,23 +1549,23 @@ def _title_of(payload: Any, kind: str, tool: str | None) -> tuple[str, str | Non
 # negativo es mejor. No calcula nada y no inventa nada — si ninguna columna encaja, no hay titular.
 CABECERAS = (
     #  patron en el nombre        unidad       mejor   que mide
-    ("vina_score",                "kcal/mol",  "min",  "afinidad de acoplamiento"),
-    ("affinity_kcal",             "kcal/mol",  "min",  "afinidad de union"),
-    ("binding_affinity_kcal",     "kcal/mol",  "min",  "afinidad de union"),
-    ("binding_affinity",          "kcal/mol",  "min",  "afinidad de union"),
-    ("docking_score",             "kcal/mol",  "min",  "nota de acoplamiento"),
-    ("delta_g",                   "kcal/mol",  "min",  "energia libre de union"),
-    ("ddg",                       "kcal/mol",  "min",  "cambio de energia libre"),
+    ("vina_score",                "kcal/mol",  "min",  "docking affinity"),
+    ("affinity_kcal",             "kcal/mol",  "min",  "binding affinity"),
+    ("binding_affinity_kcal",     "kcal/mol",  "min",  "binding affinity"),
+    ("binding_affinity",          "kcal/mol",  "min",  "binding affinity"),
+    ("docking_score",             "kcal/mol",  "min",  "docking score"),
+    ("delta_g",                   "kcal/mol",  "min",  "binding free energy"),
+    ("ddg",                       "kcal/mol",  "min",  "free-energy change"),
     ("ic50_nm",                   "nM",        "min",  "IC50"),
     ("kd_nm",                     "nM",        "min",  "Kd"),
-    ("predicted_binding_kd_nm",   "nM",        "min",  "Kd predicha"),
-    ("composite_score",           "",          "max",  "nota compuesta"),
+    ("predicted_binding_kd_nm",   "nM",        "min",  "predicted Kd"),
+    ("composite_score",           "",          "max",  "composite score"),
     ("plddt",                     "",          "max",  "pLDDT"),
     ("iptm",                      "",          "max",  "ipTM"),
     ("qed",                       "",          "max",  "QED"),
 )
 
-_DIRECCION = {"min": "mas bajo es mejor", "max": "mas alto es mejor"}
+_DIRECCION = {"min": "lower is better", "max": "higher is better"}
 
 
 def _encaja_cabecera(nombre: str):
@@ -1579,7 +1579,7 @@ def _encaja_cabecera(nombre: str):
 def _cabecera_de(blocks: list[dict]) -> dict | None:
     """El titular, sacado de lo que la tarjeta YA tiene. None si nada encaja: un titular inventado seria peor.
 
-    Se mira primero en las tablas, porque una tabla de poses trae el conjunto entero y "la mejor de 9" es
+    Se mira primero en las tablas, porque una tabla de poses trae el conjunto entero y "best of 9" es
     informacion; despues en los hechos, por si el numero viene suelto.
     """
     for b in blocks:
@@ -1601,8 +1601,8 @@ def _cabecera_de(blocks: list[dict]) -> dict | None:
             ruta = b.get("path") or b.get("label") or "tabla"
             return {"type": "headline", "value": float(v), "unit": unidad, "what": que,
                     "direction": _DIRECCION[mejor],
-                    "context": (f"la mejor de {len(vals)} de {b.get('label') or 'la tabla'}"
-                                if len(vals) > 1 else f"unico valor de {b.get('label') or 'la tabla'}"),
+                    "context": (f"best of {len(vals)} in {b.get('label') or 'the table'}"
+                                if len(vals) > 1 else f"only value in {b.get('label') or 'the table'}"),
                     "path": f"{ruta}[{i_mejor}].{col}"}
     for b in blocks:
         if not isinstance(b, dict) or b.get("type") != "facts":
@@ -1636,7 +1636,7 @@ BANDA_ADVERTENCIA = 3
 # Una frase que LIMITA el resultado, no que lo describe. Se detecta por lo que dice, no por el campo del que
 # viene, porque BioQL las escribe en notas de campos distintos cada vez.
 _LO_QUE_LIMITA = (
-    "not validated", "no validado", "no esta validado", "in-silico scaffolding", "not a ", "no es una",
+    "not validated", "no validado", "not validated", "in-silico scaffolding", "not a ", "no es una",
     "no es un ", "nunca se ha", "sin validar", "unresolvable", "no se pudo", "no measurement",
     "fabricad", "placeholder", "orientativ", "preliminar", "caveat", "aviso:", "no significa",
 )
@@ -1660,13 +1660,13 @@ def _una_sola_ausencia(ausentes: list[dict]) -> dict:
     items = [{"what": str(a.get("what") or "?"),
               "why": str(a.get("why") or "")} for a in ausentes]
     porques = {i["why"] for i in items if i["why"]}
-    uno = {"type": "absent", "what": f"{len(items)} campo(s) sin valor", "items": items[:80]}
+    uno = {"type": "absent", "what": f"{len(items)} field(s) with no value", "items": items[:80]}
     if len(items) > 80:
         uno["more"] = len(items) - 80
     if len(porques) == 1:
         uno["why"] = porques.pop()
     elif porques:
-        uno["why"] = f"{len(porques)} motivos distintos, cada uno con su campo"
+        uno["why"] = f"{len(porques)} distinct reasons, each with its own field"
     return uno
 
 

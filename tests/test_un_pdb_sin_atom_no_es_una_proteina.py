@@ -17,7 +17,7 @@ QUE PASABA
     y el bloque salia con `role: "protein"`.
 
 LA REGLA, Y SU LIMITE
-    Un PDB SIN un solo registro `ATOM  ` y con `HETATM` no es una proteina. Un
+    Un PDB SIN un solo registro `ATOM  ` y con `HETATM` is not a proteina. Un
     complejo proteina+ligando SI trae `ATOM`, asi que sigue siendo `protein` --
     que es lo correcto: el receptor manda el modo de dibujo. La regla no mira
     nombres de clave ni campos propios, asi que vale para cualquier ligando y no

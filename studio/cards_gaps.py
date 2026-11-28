@@ -60,10 +60,10 @@ def classify(why: str) -> tuple[str, str | None]:
     m = NEEDS_INPUT.search(w)
     if m:
         falta = m.group("que") or m.group("mod") or m.group("ckpt") or m.group("req")
-        return "entrada", (falta.strip() if falta else None)
+        return "input", (falta.strip() if falta else None)
     if NO_MODEL.search(w):
-        return "modelo", None
-    return "otro", None
+        return "model", None
+    return "other", None
 
 
 def _why(d: dict) -> str:
@@ -71,7 +71,7 @@ def _why(d: dict) -> str:
         v = d.get(k)
         if isinstance(v, str) and v.strip():
             return v.strip()
-    return "BioQL lo declara no disponible y no dice por qué"
+    return "BioQL declares it unavailable and does not say why"
 
 
 def _walk(o: Any, path: str = "", depth: int = 0):
@@ -106,7 +106,7 @@ def gap_blocks(payload: Any, consumed: set[str]) -> list[dict]:
             if isinstance(node.get(k), str) and node[k].strip() == why:
                 consumed.add(f"{path}.{k}" if path else k)
                 break
-        gaps.append((path or "el resultado", why))
+        gaps.append((path or "the result", why))
 
     if not gaps:
         return []
@@ -114,12 +114,12 @@ def gap_blocks(payload: Any, consumed: set[str]) -> list[dict]:
     for p, w in gaps[:MAX_GAPS]:
         b = {"type": "absent", "what": p, "why": w}
         clase, falta = classify(w)
-        if clase != "otro":
+        if clase != "other":
             b["gap"] = clase
         if falta:
             b["fix"] = falta
         out.append(b)
     if len(gaps) > MAX_GAPS:
         out.append({"type": "text",
-                    "text": f"{len(gaps) - MAX_GAPS} hueco(s) declarado(s) más, no mostrados aquí"})
+                    "text": f"{len(gaps) - MAX_GAPS} further declared gap(s), not shown here"})
     return out

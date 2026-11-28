@@ -28,6 +28,13 @@ HIGH, WARN, NOTE = "high", "warn", "note"
 
 QUANTUM_WORD = re.compile(r"(?:^|_)(quantum|qpu|vqe|sqd|qaoa|uccsd)(?:$|_)", re.I)
 CLASSICAL_SAYS = re.compile(r"\b(classical|classic|fallback|no quantum|simulator|aer|statevector|lightgbm|mock)\b", re.I)
+# "nada cuantico corrio", que NO es lo mismo que "corrio en un simulador". Un simulador ES un motor cuantico
+# declarado, y esta plataforma simula por defecto a proposito, para no gastar los minutos de IBM (CLAUDE.md,
+# Mission). Distinguirlos importa solo en `quantum_label_vs_execution`, mas abajo; `CLASSICAL_SAYS` se queda
+# entera para todo lo demas, porque un simulador sigue siendo trabajo clasico cuando se le compara con hardware.
+NOTHING_QUANTUM = re.compile(r"\b(classical|classic|fallback|no quantum|lightgbm|mock)\b", re.I)
+# Los campos donde una corrida dice en que corrio.
+MODE_KEYS = ("quantum_execution", "execution_mode", "quantum_engine", "backend", "quantum_backend", "method")
 # Matched against TOKENISED text, where `ibm_fez` has already become `ibm fez` — so the pattern names the words,
 # never the underscore. Written as `ibm_[a-z]+` it matched nothing after tokenising, which is how this check went
 # quiet the moment the tokeniser was added.
@@ -67,6 +74,56 @@ def _find(o: Any, name: str) -> list[tuple[str, Any]]:
     return [(p, v) for p, v in _walk(o) if p.rsplit(".", 1)[-1].split("[")[0] == name]
 
 
+def _at(raiz: Any, ruta: str) -> Any:
+    """El nodo que vive en esa ruta, o None. Las rutas son las que escribe `_walk`: `$.a.b[0].c`."""
+    if not ruta or ruta == "$":
+        return raiz
+    cur = raiz
+    for trozo in ruta.lstrip("$").lstrip(".").replace("[", ".").replace("]", "").split("."):
+        if not trozo:
+            continue
+        if isinstance(cur, dict):
+            cur = cur.get(trozo)
+        elif isinstance(cur, list) and trozo.isdigit():
+            i = int(trozo)
+            cur = cur[i] if 0 <= i < len(cur) else None
+        else:
+            return None
+        if cur is None:
+            return None
+    return cur
+
+
+def _declares_absence(node: Any) -> bool:
+    """Si este nodo dice que NO tiene valor, con su razon.
+
+    Un `method` dentro de un hueco declarado no describe en que corrio nada: describe que no hay nada. El caso
+    real (2026-11-24, docking de erlotinib en 1M17) venia asi, y es la forma que CLAUDE.md exige:
+
+        "cell_viability_honest": {"value": null, "method": "n/a",
+                                  "null_reason": "...viability cannot be computed honestly"}
+
+    El verificador leyo ese "n/a" como "the run says it was classical" y marco TODO el bloque
+    `quantum_cell_validation` como "un nombre cuantico sobre trabajo clasico". Un guardia que salta sobre la
+    honestidad ensena a ignorar al guardia, que es peor que no tenerlo.
+    """
+    if not isinstance(node, dict):
+        return False
+    if node.get("available") is False:
+        return True
+    if "value" in node and node["value"] is None:
+        return any(isinstance(node.get(k), str) and node[k].strip()
+                   for k in ("null_reason", "reason", "why", "absent_reason", "detail"))
+    return False
+
+
+def _own_mode(node: Any) -> list[str]:
+    """Las etiquetas de ejecucion que el propio nodo lleva encima."""
+    if not isinstance(node, dict):
+        return []
+    return [str(node[k]) for k in MODE_KEYS if isinstance(node.get(k), (str, int, float))]
+
+
 def check(result: Any, provenance: dict | None = None) -> list[dict]:
     """[{severity, code, detail, path}], worst first. An empty list means nothing contradicted itself."""
     prov = provenance or {}
@@ -74,9 +131,11 @@ def check(result: Any, provenance: dict | None = None) -> list[dict]:
     say = lambda sev, code, detail, path: out.append({"severity": sev, "code": code, "detail": detail, "path": path})
 
     # --- what the run says it was
+    # Un campo que vive DENTRO de un hueco declarado no dice en que corrio la cosa: dice que no hay cosa.
+    absent_at = tuple(f"{p}." for p, v in _walk(result) if _declares_absence(v))
     modes = [(p, str(v)) for p, v in _walk(result)
-             if p.rsplit(".", 1)[-1] in ("quantum_execution", "execution_mode", "quantum_engine", "backend",
-                                          "quantum_backend", "method") and isinstance(v, (str, int, float))]
+             if p.rsplit(".", 1)[-1] in MODE_KEYS and isinstance(v, (str, int, float))
+             and not p.startswith(absent_at)]
     # Every comparison goes through `tokens` first. `\bclassical\b` cannot see into `CLASSICAL_FALLBACK` — the
     # underscore is a word character — so BioQL's own word for this very defect was invisible here, and the real
     # ADMET run was caught only through `quantum_backend: "NONE"` and some leaf prose. Same blind spot hid
@@ -98,14 +157,60 @@ def check(result: Any, provenance: dict | None = None) -> list[dict]:
     if jobs and real is False:
         say(HIGH, "job_without_hardware", f"an IBM job id is present ({jobs[0]}) while is_real_hardware says false", "$")
     if real == "mixed":
-        # Not a warning: a reader cannot tell what actually ran, which is the defect itself.
-        say(HIGH, "hardware_mixed", "parts of this answer claim real hardware and parts deny it", "$")
+        # COMPUESTO no es CONTRADICCION.
+        #
+        # Una validacion de celula mide el GRN en IBM (`true`, con su job id) y la parte metabolica en
+        # Aer (`false`). Las dos etiquetas son ciertas y cada bloque dice la suya: eso es un resultado
+        # compuesto, y marcarlo en rojo castiga precisamente el etiquetado granular que el resto del
+        # sistema exige. Medido el 2026-11-24: tres corridas en rojo, las tres honestas.
+        #
+        # Lo que SI es una contradiccion es decir "mixed" sin UN SOLO job id que respalde la parte de
+        # hardware: ahi alguien afirma haber tocado un QPU y no hay con que probarlo.
+        if jobs:
+            say(NOTE, "hardware_composite",
+                f"parts of this answer ran on real hardware and parts on simulation; each part states "
+                f"its own backend, and the hardware part carries job id {jobs[0]}", "$")
+        else:
+            say(HIGH, "hardware_mixed",
+                "parts of this answer claim real hardware and parts deny it, and there is no job id "
+                "backing the hardware part", "$")
 
     # --- a quantum-named field holding a classical result
     if classical and real is not True and not jobs:
         for p, v in _walk(result):
             key = p.rsplit(".", 1)[-1].split("[")[0]
             if QUANTUM_WORD.search(key) and isinstance(v, (dict, list)) and v:
+                # Un hueco DECLARADO no "holds a result" -- que es lo que esta frase afirmaria. El caso real:
+                # `quantum_refinement: {"available": false, "reason": "...submits a real job to IBM..."}`, que
+                # es la forma correcta de decir que algo no corrio. Marcarlo castiga exactamente la conducta
+                # que el resto del sistema exige.
+                if _declares_absence(v):
+                    continue
+                # El defecto es un NOMBRE QUE TAPA: la palabra cuantica en un sitio y la etiqueta de lo que
+                # corrio en otro, donde el lector no la ve. Si el propio nodo lleva su etiqueta y esa etiqueta
+                # no dice que no corriera nada cuantico ("AerSimulator" dice que SI corrio, simulado), el nombre
+                # no tapa nada y esto no es un hallazgo. Si su etiqueta dice CLASSICAL_FALLBACK o NONE, si lo es.
+                # La etiqueta puede estar EN el nodo, DENTRO de el, o en un ANTEPASADO. Las tres cuentan,
+                # porque en las tres quien mira el nombre ve la etiqueta a su lado.
+                #
+                # Caso real (2026-11-24, tres veces en rojo): `quantum_compute` no se etiqueta a si mismo,
+                # pero DENTRO lleva `qmf_qaoa_gpu.backend = "CUDA-Q cuStateVec (Modal A100)"`. Y al reves,
+                # `qaoa_params` no se etiqueta pero su PADRE si. Mirar solo el nodo marcaba los dos.
+                own = list(_own_mode(v))
+                if not own:
+                    for _sub, _nodo in _walk(v, "", 0, 3):   # dentro de el, poco hondo
+                        own.extend(_own_mode(_nodo))
+                # Antepasados SI, raiz NO. Una etiqueta en la raiz habla de TODA la corrida, no de este
+                # nodo: exentar por ella es exactamente el caso que esta comprobacion existe para pillar
+                # (`{"backend": "aer_simulator", "quantum_scores": {...}}` — el nombre en un sitio y la
+                # etiqueta en otro). Por eso el ascenso para antes de llegar arriba.
+                rama = p
+                while not own and rama.count(".") > 1:
+                    rama = rama.rsplit(".", 1)[0]
+                    own = list(_own_mode(_at(result, rama)))
+                if own and not any(NOTHING_QUANTUM.search(tokens(x)) or x.strip().upper() in ("NONE", "N/A")
+                                   for x in own):
+                    continue
                 say(HIGH, "quantum_label_vs_execution",
                     f"{key!r} holds a result, but the run reports {classical[0][1]!r} at {classical[0][0]} "
                     f"and there is no job id: a quantum name over classical work", p)

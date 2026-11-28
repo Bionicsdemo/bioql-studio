@@ -1066,7 +1066,7 @@ def test_bioqls_own_words_are_passed_through_and_not_rewritten(studio_home, fake
         _, body, _ = s.j("/api/manifest", {})
         for r in body["value"]["rows"]:
             if r["module"] in ("repo_wins", "shadow_wins"):
-                assert "editar la copia del repo no cambia nada" in r["warning"]
+                assert "editing the repo copy changes nothing" in r["warning"]
     finally:
         s.stop()
 

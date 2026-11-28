@@ -27,7 +27,8 @@ import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from .adapter import Adapter, Refused
+from . import claude_tools
+from .adapter import Adapter, Refused, sin_prefijo
 
 MAX_CALLS = 16
 MAX_WORKERS = 6
@@ -51,6 +52,25 @@ def _one(ad: Adapter, i: int, call: dict, group: str) -> dict:
     if not isinstance(args, dict):
         return {"i": i, "name": name, "state": "REFUSED", "detail": "`args` must be an object", "value": None}
     began = time.time()
+    # Las ocho herramientas propias de Studio (el registro, las secciones, el tablero) no estan en el allowlist
+    # de BioQL porque no son rutas de BioQL. `_called` ya las enrutaba; aqui no, asi que DENTRO de un `run_many`
+    # volvian siempre "not in Studio's allowlist" —nueve rechazos en el registro— y la unica manera de leer el
+    # registro era fuera del lote, que es justo cuando se quiere mirar.
+    desnudo = sin_prefijo(name)
+    if desnudo in claude_tools.NAMES:
+        try:
+            propio = claude_tools.handle(desnudo, args, ad)
+        except Exception as why:                   # noqa: BLE001 - un fallo de una es el estado de una
+            return {"i": i, "name": name, "args": args, "state": "UNRESOLVABLE",
+                    "detail": f"{type(why).__name__}: {why}"[:400],
+                    "seconds": round(time.time() - began, 3), "value": None}
+        malo = bool(propio.get("error")) if isinstance(propio, dict) else False
+        return {"i": i, "name": name, "args": args,
+                "state": "UNRESOLVABLE" if malo else "RESOLVED",
+                "source": "BioQL Studio",
+                "detail": (str(propio.get("error"))[:400] if malo else "Studio's own tool"),
+                "seconds": round(time.time() - began, 3),
+                "value": None if malo else propio}
     try:
         res = ad.call(name, args, approved_by=None, by="claude", group=group)
     except Refused as why:

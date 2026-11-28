@@ -24,7 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import NAME, VERSION
 from . import claude_tools
-from .adapter import Adapter, Refused
+from .adapter import Adapter, Refused, sin_prefijo
 from .fanout import MAX_CALLS, run_many
 
 IN_FLIGHT = 8          # how many of Claude's calls may be in BioQL at once, over all its turns
@@ -109,7 +109,7 @@ def _describe(e: dict) -> str:
     if vistos:
         bits.append("Su handler en BioQL lee: " + ", ".join(vistos[:14])
                     + (f" (+{len(vistos) - 14})" if len(vistos) > 14 else "")
-                    + ". Leidos de su codigo, no declarados en su registro.")
+                    + ". Read from its code, not declared in its registry.")
     if e["kind"] in ("compute", "hardware") or e["approval"]:
         bits.append("Costs real compute"
                     + (" and may reach real quantum hardware" if e["kind"] == "hardware" else "")
@@ -133,7 +133,10 @@ def tool_list(ad: Adapter) -> list[dict]:
 
 def _called(ad: Adapter, p: dict) -> tuple[str, bool]:
     """(the text Claude sees, whether it is an error)."""
-    name = str(p.get("name"))
+    pedido = str(p.get("name"))
+    # El cliente muestra `mcp__bioql__run_many`, y el modelo escribe lo que ve. La decision se toma con el
+    # nombre desnudo; el original se guarda porque un rechazo que renombra lo que se pidio es peor que el fallo.
+    name = sin_prefijo(pedido)
     args = p.get("arguments") or {}
     try:
         if name == "run_many":
@@ -145,7 +148,7 @@ def _called(ad: Adapter, p: dict) -> tuple[str, bool]:
         if name in claude_tools.NAMES:
             out = claude_tools.handle(name, args, ad)
             return json.dumps(out, ensure_ascii=False, default=str), bool(out.get("error"))
-        res = ad.call(name, args, approved_by=None, by="claude")
+        res = ad.call(pedido, args, approved_by=None, by="claude")
         return json.dumps(res.as_dict(), ensure_ascii=False, default=str), not res.resolved and not res.absent
     except Refused as why:
         return json.dumps({"state": "REFUSED", "detail": str(why)}), True

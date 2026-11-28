@@ -80,7 +80,7 @@ def test_la_descripcion_lista_los_nombres():
 def test_la_descripcion_dice_que_salieron_del_codigo_y_no_del_registro():
     """El modelo merece saber la diferencia entre lo que BioQL declara y lo que alguien leyó en su fuente."""
     d = _describe(entrada(params_seen=["pdb"]))
-    assert "Leidos de su codigo, no declarados en su registro" in d
+    assert "Read from its code, not declared in its registry" in d
 
 
 def test_no_se_repite_lo_que_ya_estaba_declarado():

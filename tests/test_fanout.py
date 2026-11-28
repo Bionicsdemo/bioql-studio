@@ -155,7 +155,7 @@ def test_claude_is_offered_run_many_with_the_other_tools(fake_bioql):
 def test_the_server_runs_a_batch_and_reports_each_state(fake_bioql):
     """Un lote mezcla lo que corre y lo que no, y cada uno lleva su propio estado.
 
-    Lo que falla aqui ya no es una aprobacion -- la puerta se quito -- sino un nombre que no existe, que es lo
+    Lo que falla aqui ya is not a aprobacion -- la puerta se quito -- sino un nombre que no existe, que es lo
     unico que sigue siendo motivo para negarse.
     """
     a = ad(fake_bioql, heavy={"method": "POST", "path": "/api/pipeline/submit", "kind": "compute", "via": "submit"})

@@ -82,13 +82,13 @@ def _card_blocks(card: dict, where: str, consumed: set[str]) -> list[dict]:
         else:
             # La clave puesta y sin valor no se lee como "pasa": es que nadie lo dictaminó.
             out.append({"type": "absent", "what": f"{where}.verdict",
-                        "why": "BioQL trae la clave del veredicto sin valor: no se lee como aprobado"})
+                        "why": "BioQL carries the verdict key with no value: this does not read as approved"})
         consumed.add(f"{where}.verdict")
         consumed.add(f"{where}.verdict_note")
 
-    rows = [{"label": k, "value": v} for k, v in (("título", _s(card.get("title"))),
-                                                  ("subtítulo", _s(card.get("subtitle"))),
-                                                  ("modalidad", _s(card.get("modality")))) if v]
+    rows = [{"label": k, "value": v} for k, v in (("title", _s(card.get("title"))),
+                                                  ("subtitle", _s(card.get("subtitle"))),
+                                                  ("modality", _s(card.get("modality")))) if v]
     if rows:
         out.append({"type": "facts", "rows": rows})
     for k in ("title", "subtitle", "modality", "status"):
@@ -98,12 +98,12 @@ def _card_blocks(card: dict, where: str, consumed: set[str]) -> list[dict]:
     if isinstance(lead, dict):
         seq = _s(lead.get("sequence"))
         if seq:
-            out.append({"type": "facts", "rows": [{"label": "secuencia", "value": seq},
-                                                  {"label": "largo", "value": len(seq)}]})
+            out.append({"type": "facts", "rows": [{"label": "sequence", "value": seq},
+                                                  {"label": "length", "value": len(seq)}]})
             consumed.add(f"{where}.lead.sequence")
         scores = lead.get("scores")
         if isinstance(scores, dict) and scores:
-            out.append({"type": "table", "columns": ["puntuación", "valor"],
+            out.append({"type": "table", "columns": ["score", "value"],
                         "rows": [[str(k), v] for k, v in list(scores.items())[:MAX_METRICS]]})
             consumed.add(f"{where}.lead.scores")
 
@@ -112,10 +112,10 @@ def _card_blocks(card: dict, where: str, consumed: set[str]) -> list[dict]:
         got = [[str(k), v] for k, v in list(metrics.items())[:MAX_METRICS] if v is not None]
         sin = [str(k) for k, v in metrics.items() if v is None]
         if got:
-            out.append({"type": "table", "columns": ["métrica", "valor"], "rows": got})
+            out.append({"type": "table", "columns": ["metric", "value"], "rows": got})
         if sin:
             out.append({"type": "absent", "what": f"{where}.metrics",
-                        "why": f"{', '.join(sin[:8])} — BioQL las nombró y no las midió"})
+                        "why": f"{', '.join(sin[:8])} — BioQL named them and did not measure them"})
         consumed.add(f"{where}.metrics")
 
     axes = card.get("comparison_axes")
@@ -126,21 +126,21 @@ def _card_blocks(card: dict, where: str, consumed: set[str]) -> list[dict]:
                 continue
             nombre = _s(a.get("axis")) or "—"
             al = a.get("aligned")
-            marca = ("sí" if al is True or _s(al).lower() in ("true", "yes", "sí")
-                     else "NO EMPAREJADO" if al is not None else "no dicho")
-            if marca == "NO EMPAREJADO":
+            marca = ("yes" if al is True or _s(al).lower() in ("true", "yes", "sí")
+                     else "NOT PAIRED" if al is not None else "not stated")
+            if marca == "NOT PAIRED":
                 sueltos.append(nombre)
             filas.append([nombre, a.get("peptide"), a.get("antibody"),
                           _s(a.get("calibration")) or "—", marca])
         if filas:
             out.append({"type": "table",
-                        "columns": ["eje", "péptido", "anticuerpo", "calibración", "emparejado"],
+                        "columns": ["axis", "peptide", "antibody", "calibration", "paired"],
                         "rows": filas})
         if sueltos:
-            out.append({"type": "absent", "what": "la comparación",
-                        "why": f"{', '.join(sueltos[:6])} — BioQL marca estos ejes como no emparejados: los dos "
-                               f"brazos no corrieron con la misma configuración, así que la diferencia no es "
-                               f"atribuible al método"})
+            out.append({"type": "absent", "what": "the comparison",
+                        "why": f"{', '.join(sueltos[:6])} — BioQL marks these axes as unpaired: the two "
+                               f"arms did not run with the same configuration, so the difference is not "
+                               f"attributable to the method"})
         consumed.add(f"{where}.comparison_axes")
     return out
 
@@ -149,14 +149,14 @@ def _molecular_blocks(mol: dict, where: str, consumed: set[str]) -> list[dict]:
     """Sólo lo que `cards.py` no saca ya: por qué no hay estructura, qué es cada cadena, y el aviso."""
     out: list[dict] = []
     if mol.get("available") is False:
-        why = _s(mol.get("reason")) or _s(mol.get("error")) or "BioQL no dijo por qué"
-        out.append({"type": "absent", "what": f"{where} (estructura)", "why": why})
+        why = _s(mol.get("reason")) or _s(mol.get("error")) or "BioQL did not say why"
+        out.append({"type": "absent", "what": f"{where} (structure)", "why": why})
         for k in ("available", "reason", "error"):
             consumed.add(f"{where}.{k}")
         return out
 
-    rows = [{"label": k, "value": v} for k, v in (("qué es", _s(mol.get("title"))),
-                                                  ("aviso", _s(mol.get("note")))) if v]
+    rows = [{"label": k, "value": v} for k, v in (("what it is", _s(mol.get("title"))),
+                                                  ("note", _s(mol.get("note")))) if v]
     if rows:
         out.append({"type": "facts", "rows": rows})
         consumed.add(f"{where}.title")
@@ -164,7 +164,7 @@ def _molecular_blocks(mol: dict, where: str, consumed: set[str]) -> list[dict]:
 
     labels = mol.get("chain_labels")
     if isinstance(labels, dict) and labels:
-        out.append({"type": "table", "columns": ["cadena", "qué es"],
+        out.append({"type": "table", "columns": ["chain", "what it is"],
                     "rows": [[str(k), str(v)] for k, v in sorted(labels.items())]})
         consumed.add(f"{where}.chain_labels")
 
@@ -187,7 +187,7 @@ def _download_blocks(dl: dict, where: str, consumed: set[str]) -> list[dict]:
         out.append({"type": "links", "items": items})
         consumed.add(f"{where}.files")
     if len(files) > MAX_FILES:
-        out.append({"type": "text", "text": f"{len(files) - MAX_FILES} fichero(s) más en {where}.files"})
+        out.append({"type": "text", "text": f"{len(files) - MAX_FILES} further file(s) in {where}.files"})
     return out
 
 

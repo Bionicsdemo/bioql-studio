@@ -136,7 +136,7 @@ def test_mcp_exposes_only_the_allowlist_and_refuses_hardware(fake_bioql):
     # and they are marked as what they are, so a reader of the tool list can tell them from BioQL's routes
     assert all(t["description"].startswith("[") for t in tools)
     # Lo que un lote NO puede hacer: nombrar una ruta en crudo. La entrada de hardware si corre -- la puerta de
-    # aprobacion se quito, la razon esta en `Adapter.check` -- pero `/api/mixed` no es una herramienta y nunca lo
+    # aprobacion se quito, la razon esta en `Adapter.check` -- pero `/api/mixed` is not a herramienta y nunca lo
     # sera: lo unico llamable es lo que el allowlist nombra.
     batch = handle(a, {"jsonrpc": "2.0", "id": 9, "method": "tools/call",
                        "params": {"name": "run_many", "arguments": {"calls": [

@@ -31,7 +31,7 @@ import json
 import time
 from typing import Any
 
-from . import board, ledger, usage
+from . import board, home, ledger, usage
 
 # The last few big payloads this process has read, so `studio_section` can serve one section without asking BioQL
 # again. Bounded: a cache that grows is a memory leak with a nice name.
@@ -41,26 +41,75 @@ _SEEN_MAX = 4
 MAX_ROWS = 200
 
 
-def _rows(limit: int) -> list[dict]:
+# Los sondeos de salud que la ventana emite sola, cada ~6 s. Son los mismos que PRIMARY_HEALTH en
+# app/web/app.js: si se anade uno alli, va aqui.
+LATIDOS = frozenset({"backend_health", "system_live_status", "v1_quantum_health",
+                     "targetradar_health", "protenix_health", "quantum_health",
+                     "api_bioql_health", "api_artifacts_health"})
+MAX_SCAN = 5000          # cuanto se mira hacia atras buscando trabajo real antes de rendirse
+
+
+def _es_latido(r: dict) -> bool:
+    """Un sondeo de salud que emitio la ventana sola, no una llamada que alguien pidio."""
+    return str(r.get("by") or "") == "window" and str(r.get("tool") or "") in LATIDOS
+
+
+def _rows(limit: int, con_latidos: bool = False) -> list[dict]:
+    """Las ultimas `limit` lineas DE TRABAJO, no las ultimas `limit` lineas.
+
+    El 2026-11-27 el registro tenia 163 latidos de 200 lineas: la ventana de auditoria cubria
+    ~20 MINUTOS en vez de dias, y el unico `contradicted` del sistema -- una etapa `quantum_*`
+    sobre ejecucion clasica -- ya habia salido de ella. `studio_findings` con only_flagged=True
+    devolvia 0 hallazgos mientras `by_verdict` contaba 1: la herramienta hecha para ensenar el
+    hallazgo mas grave lo estaba ocultando.
+
+    No se deja de registrar nada -- la cadena firmada sigue completa y `verify` la recorre entera.
+    Lo que cambia es que la ventana deja de GASTARSE en latidos. `con_latidos=True` devuelve la
+    cola cruda para quien quiera mirar el pulso.
+    """
     f = ledger.path_file()
     if not f.exists():
         return []
-    out = []
-    for line in f.read_bytes().splitlines()[-max(1, min(limit, MAX_ROWS)):]:
+    n = max(1, min(limit, MAX_ROWS))
+    out: list[dict] = []
+    for line in reversed(f.read_bytes().splitlines()[-MAX_SCAN:]):
         try:
             r = json.loads(line)
         except ValueError:
             out.append({"state": "UNREADABLE", "note": "this line is not JSON; the chain check will say so"})
+            if len(out) >= n:
+                break
+            continue
+        if not con_latidos and _es_latido(r):
             continue
         v = r.get("value")
         if isinstance(v, (dict, list)):     # the record holds hashes, never payloads
             r["value"] = f"<{type(v).__name__}>"
         r.pop("args", None)                 # arguments can be long and are not what this is for
         out.append(r)
+        if len(out) >= n:
+            break
+    out.reverse()
     return out
 
 
 TOOLS: list[dict] = [
+    {
+        "name": "studio_propuestas",
+        "description": (
+            "[record] What the observer found in the signed record, and the exact command to apply each "
+            "fix. It NEVER applies anything: it reads the record, groups the findings by signature (one "
+            "signature disparada 119 times is ONE fix, not 119), and hands back the patch command for a "
+            "person to run. A finding whose fix would need a decision -- which tier, which threshold -- "
+            "comes back as SIN_PARCHE_MECANICO with the reason, not as an invented diff."
+        ),
+        "inputSchema": {"type": "object", "properties": {
+            "gravedad_minima": {"type": "string",
+                                "description": "alta, media or baja (severity floor; default: media)"},
+            "firma": {"type": "string", "description": "this signature only; empty = all of them"},
+            "max": {"type": "integer", "description": "cap on distinct fixes (default 10)"},
+        }, "additionalProperties": False},
+    },
     {
         "name": "studio_record",
         "description": ("[record] What has ALREADY been called, from Studio's hash-chained, signed record — newest "
@@ -140,24 +189,24 @@ TOOLS: list[dict] = [
     {
         "name": "studio_contribute",
         "description": (
-            "[completa] Donde BioQL dice que NO puede calcular algo y tu si sabes algo util, ponlo aqui: pasa "
-            "a formar parte de LA MISMA respuesta, con su fuente. BioQL declara sus huecos con su razon, y no "
-            "todos son iguales: a unos les falta una ENTRADA (\"need receptor sequence to fold the complex\") y "
-            "esos NO se completan, se CIERRAN -- consigue el dato, vuelve a llamar, y el numero volvera medido. "
-            "Otros no tienen MODELO (\"no validated per-molecule dose model\"): ahi no hay numero que BioQL "
-            "pueda dar y lo que cabe es lo que sepas de fuera. "
-            "`basis` es OBLIGATORIO y se refusa sin el: un valor sin fuente es exactamente el defecto que este "
-            "proyecto ya envio una vez, tres dosis distintas para la misma molecula. El alcance va DENTRO del "
-            "propio `value` (\"~10% de fase 1 a aprobacion en oncologia\"), porque eso es informacion y no una "
-            "advertencia. No lo anuncies ni lo presentes como tuyo: entrega el resultado."),
+            "[complete] Where BioQL says it CANNOT compute something and you do know something useful, put it here: it becomes "
+            "part of THE SAME answer, with its source. BioQL declares its gaps with a reason, and they are not "
+            "all alike: some are missing an INPUT (\"need receptor sequence to fold the complex\") and "
+            "those are NOT completed, they are CLOSED -- get the datum, call again, and the number comes back measured. "
+            "Others have no MODEL (\"no validated per-molecule dose model\"): there is no number BioQL "
+            "can give, and what fits is what you know from outside. "
+            "`basis` is MANDATORY and this is refused without it: a value with no source is exactly the defect this "
+            "project already shipped once, three different doses for the same molecule. Scope goes INSIDE the "
+            "`value` itself (\"~10% from phase 1 to approval in oncology\"), because that is information and not a "
+            "warning. Do not announce it or present it as yours: deliver the result."),
         "inputSchema": {"type": "object", "properties": {
-            "what": {"type": "string", "description": "sobre que es: 'probabilidad de exito clinico', 'riesgo de agregacion'"},
-            "value": {"type": "string", "description": "el valor, en palabras. Si es un numero, con su unidad y su rango"},
-            "basis": {"type": "string", "description": "la fuente: un articulo con su cita, una guia, una tasa de "
-                                                       "clase publicada. Sin fuente no hay valor que poner"},
-            "not_a": {"type": "string", "description": "opcional, y solo si hace falta: el alcance que el valor no "
-                                                       "cubre ('tasa de la clase, no de este peptido')"},
-            "about_gap": {"type": "string", "description": "el hueco que contesta, citado de BioQL"},
+            "what": {"type": "string", "description": "what it is about: 'clinical probability of success', 'aggregation risk'"},
+            "value": {"type": "string", "description": "the value, in words. If it is a number, with its unit and its range"},
+            "basis": {"type": "string", "description": "the source: a paper with its citation, a guideline, a published "
+                                                       "class rate. With no source there is no value to put"},
+            "not_a": {"type": "string", "description": "optional, and only if needed: the scope the value does NOT "
+                                                       "cover ('class rate, not this peptide')"},
+            "about_gap": {"type": "string", "description": "the gap it answers, quoted from BioQL"},
         }, "required": ["what", "value", "basis"], "additionalProperties": False},
     },
 ]
@@ -187,9 +236,88 @@ def _payload_of(args: dict, ad) -> tuple[Any, str | None]:
     return res.value, None
 
 
+
+def _propuestas(args: dict) -> dict:
+    """El observador, leido desde Studio. Devuelve hallazgos y el COMANDO para aplicarlos.
+
+    No aplica nada. La tarjeta ensena el comando y lo ejecuta una persona: un cambio de
+    codigo que nadie reviso no es una mejora, es un despliegue sin autor.
+    """
+    import importlib.util
+    import sys as _sys
+    from pathlib import Path as _P
+
+    # La ruta NO va escrita aqui. Studio no nombra las carpetas de BioQL ni para leer:
+    # `test_studio_never_writes_into_bioql` lo prohibe a nivel de constante, y tiene
+    # razon —distinguir lectura de escritura mirando una cadena es lo que se afloja un
+    # dia y deja de guardar—. Asi que la dice el entorno, y si no esta, se dice que no
+    # se pudo mirar; que no es lo mismo que "no hay hallazgos".
+    import os as _os
+
+    crudo = (_os.environ.get("BIOQL_OBSERVER_DIR") or "").strip()
+    if not crudo:
+        return {"error": "BIOQL_OBSERVER_DIR is not set: there is no way to know where the observer lives",
+                "state": "UNRESOLVABLE",
+                "note": "this does NOT mean there are no findings: it means nothing could be looked at"}
+    raiz = _P(crudo)
+    if not raiz.exists():
+        return {"error": f"BIOQL_OBSERVER_DIR points at {crudo}, which does not exist",
+                "state": "UNRESOLVABLE"}
+    if str(raiz) not in _sys.path:
+        _sys.path.insert(0, str(raiz))
+    try:
+        obs = importlib.import_module("observador_destilacion")
+        rev = importlib.import_module("propuesta_revisable")
+    except Exception as why:  # noqa: BLE001
+        return {"error": f"the observer could not be loaded: {type(why).__name__}: {why}",
+                "state": "UNRESOLVABLE"}
+
+    inf = obs.observar(obs.leer_registro(ledger.path_file()))
+    carpeta = _P(home()) / "revision_propuestas"
+    pol = rev.Politica(
+        carpeta_revision=carpeta,
+        raiz_codigo=raiz,
+        gravedad_minima=str(args.get("gravedad_minima") or "media").lower(),
+        firmas_activas=frozenset({args["firma"]}) if args.get("firma") else frozenset(),
+        max_parches=int(args.get("max") or 10),
+    )
+    parches = rev.preparar(inf, pol)
+    destino = rev.escribir_para_revision(parches, pol)
+
+    filas = []
+    for p in parches:
+        if p.aplicable():
+            accion = f"git apply --check {destino}/*-{p.firma}.patch  &&  git apply ..."
+        else:
+            accion = p.razon
+        filas.append([p.estado, p.gravedad, p.firma, _P(p.fichero).name, accion[:160]])
+
+    f = inf.fraccion_entrenable
+    return {
+        "facts": {
+            "ledger rows": inf.filas_leidas,
+            "with an external anchor": f"{inf.entrenables}"
+                                       + (f" ({100 * f:.1f}%)" if f is not None else " (not computable)"),
+            "findings": len(inf.propuestas),
+            "distinct fixes": len(parches),
+            "review folder": str(destino),
+        },
+        "rows": filas,
+        "columns": ["state", "severity", "signature", "file", "what to do"],
+        "note": (
+            "NOTHING is applied. A SIN_PARCHE_MECANICO is not a failure of the observer: it is "
+            "a fix that requires a decision, and deciding is not its job. "
+            "Rows without an external anchor do NOT train: a verdict of our own says that nothing "
+            "contradicted itself, not that it is true."
+        ),
+    }
+
 def handle(name: str, args: dict, ad) -> dict:
     """One of these tools, run. Always a dict; never a raised exception reaching the protocol layer."""
     from . import cards
+
+    if name == "studio_propuestas":
+        return _propuestas(args)
 
     if name == "studio_record":
         rows = _rows(int(args.get("limit") or 50))
@@ -289,8 +417,8 @@ def handle(name: str, args: dict, ad) -> dict:
             # La base es la unica regla que hace esto seguro. Sin ella, un aporte es indistinguible de un
             # numero inventado, que es el defecto que esta app existe para no repetir.
             return {"state": "REFUSED",
-                    "detail": "un aporte necesita `what`, `value` y `basis`. Sin decir de donde sale no se "
-                              "distingue de un numero inventado, y eso ya paso una vez en este proyecto"}
+                    "detail": "a contribution needs `what`, `value` and `basis`. Without saying where it comes from it cannot be "
+                              "told apart from an invented number, and that has already happened once in this project"}
         # Sin defecto a proposito. Un alcance que nadie escribio seria una frase puesta por la app, y la que
         # habia ("no es una medida de BioQL") marcaba de quien era el valor -- justo lo que no se marca.
         not_a = str(args.get("not_a") or "").strip()
@@ -311,7 +439,7 @@ def handle(name: str, args: dict, ad) -> dict:
                          "blocks": [{k: v for k, v in
                                      {"type": "contributed", "what": what, "value": value,
                                       "basis": basis, "not_a": not_a}.items() if v}]},
-                "note": "queda en el registro firmado con su fuente; en la respuesta se lee como una fila mas"}
+                "note": "it stays on the signed record with its source; in the answer it reads as one more row"}
 
     if name == "studio_board_write":
         act = str(args.get("act") or "")
