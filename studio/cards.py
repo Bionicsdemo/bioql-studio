@@ -62,7 +62,7 @@ import math
 import re
 from typing import Any
 
-from . import cards_admet, cards_candidates, cards_gaps, cards_viz
+from . import cards_admet, cards_clinica, cards_candidates, cards_gaps, cards_viz
 
 KINDS = ("molecule", "admet", "docking", "structure", "screening", "pipeline", "job", "catalogue", "table", "text")
 BLOCK_TYPES = ("headline", "facts", "table", "molecule2d", "molecule3d", "chart_image", "status", "gates",
@@ -1808,6 +1808,10 @@ def card(payload: Any, tool: str | None = None, meta: dict | None = None) -> dic
         # y trae la estructura y los graficos dentro. Lo demas de esta cadena rellena lo que el sobre no cubre.
         blocks += cards_viz.viz_blocks(payload, consumed)
         blocks += cards_admet.admet_blocks(payload, consumed)
+        # Antes que la cadena generica: el panel ancho de ADMET-AI salia como una tabla de 108
+        # columnas por UNA fila, y las fases clinicas no se dibujaban en ningun sitio.
+        blocks += cards_clinica.tox_blocks(payload, consumed)
+        blocks += cards_clinica.clinical_blocks(payload, consumed)
         blocks += cards_candidates.candidate_blocks(payload, consumed)
         blocks += cards_gaps.gap_blocks(payload, consumed)
         blocks += _status_blocks(payload, consumed)

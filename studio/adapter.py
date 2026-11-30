@@ -433,6 +433,26 @@ class Adapter:
             return unresolvable(SOURCE, f"answer is not JSON ({len(raw)} bytes)", http=status), status
         if isinstance(out, dict) and out.get("error") and out.get("ok") is not True and out.get("success") is not True:
             return unresolvable(SOURCE, f"BioQL reported an error: {str(out.get('error'))[:300]}", http=status), status
+        # Un fallo HTTP metido DENTRO de un 200.
+        #
+        # `pipeline_job_result` contesta 200 con `{"body": "{\"error\":\"Authentication required\"...}",
+        # "http_error": 401}` — el resultado de un trabajo vive detras de un JWT Bearer, una TERCERA puerta
+        # distinta de nginx y de X-API-Key. La comprobacion de arriba mira `error`, no `http_error`, asi que ese
+        # 401 viajaba como RESOLVED y la ventana lo dibujaba como el resultado. Medido el 2026-11-30 pidiendo el
+        # resultado de un ADMET que habia terminado bien.
+        #
+        # No poder PREGUNTAR por un resultado no es un resultado: es UNRESOLVABLE, y el tercer estado nunca
+        # degrada al segundo.
+        if isinstance(out, dict):
+            dentro = out.get("http_error")
+            if isinstance(dentro, int) and dentro >= 400:
+                cuerpo = str(out.get("body") or out.get("detail") or "")[:300]
+                pista = ""
+                if dentro == 401 and "Bearer" in cuerpo:
+                    pista = (" — esta ruta pide un JWT Bearer, que es una puerta distinta de nginx y de "
+                             "X-API-Key; Studio no tiene ese token")
+                return unresolvable(SOURCE, f"BioQL answered HTTP {dentro} inside a 200: {cuerpo}{pista}",
+                                    http=dentro), status
         if out is None:
             return absent(SOURCE, "BioQL answered null", http=status), status
         return resolved(out, SOURCE, f"HTTP {status}", http=status), status
