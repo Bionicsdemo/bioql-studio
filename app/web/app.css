@@ -678,3 +678,6 @@ body[data-view=desk] #pageLead{max-width:860px;margin-left:0}
 .zoom-img{width:100%;height:auto;border-radius:10px;background:#fff;display:block}
 .card-open{margin-left:auto;flex:none}
 .facts-scope{min-width:0}
+/* El grafico de una rama: fuera de la reja de campos, que es de columnas de 150 px. */
+.grp-charts{margin:2px 0 6px}
+.grp-charts .chart{margin:8px 0}

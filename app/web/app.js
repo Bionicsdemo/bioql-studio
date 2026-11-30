@@ -2444,7 +2444,7 @@ function radarNode(b) {
 
 /** Numbers BioQL measured, side by side. Bars, not a radar: a radar needs a range per property to normalise
     against, and a range this window chose would be a scale nobody measured. The values are drawn as they came. */
-function barsNode(rows, title) {
+function barsNode(rows, title, hiFijo) {
   const all = rows.filter((r) => typeof r.value === "number" && isFinite(r.value));
   if (all.length < 2) return null;
   // Un eje comun solo significa algo entre cantidades COMPARABLES. Con the result real del peptido este
@@ -2462,7 +2462,10 @@ function barsNode(rows, title) {
     title + (all.length > MAX_BARS ? ` · ${MAX_BARS} of ${all.length}` : "")));
   const W = 560, rowH = 22, L = 190, R = 60;
   const H = num.length * rowH + 10;
-  const hi = Math.max(...num.map((r) => Math.abs(r.value))) || 1;
+  // Normalmente la barra mas larga es el valor mayor DEL GRUPO. Con un grupo que ya se sabe de 0 a 1
+  // —puntuaciones, fracciones— eso mentiria: un 0,5 llenaria la barra entera si fuese el mayor. Ahi el eje
+  // es el 1, que es la escala que esos numeros tienen de verdad.
+  const hi = hiFijo || Math.max(...num.map((r) => Math.abs(r.value))) || 1;
   const svg = svgEl("svg", { class: "chart-svg", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": title });
   num.forEach((r, i) => {
     const y = i * rowH + 6;
@@ -2719,6 +2722,42 @@ function zoomable(img, alt) {
 
 const NUMERIC = /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/;
 
+/** Las medidas de UNA rama, dibujadas; una barra por grupo comparable.
+ *
+ *  `barsNode` se niega —con razon— a poner en el mismo eje medidas de ramas distintas: con el resultado real
+ *  del peptido ponia una energia de -18,9, una profundidad de 593 y una fraccion de 0,001 en la misma escala,
+ *  y la barra mas larga era la magnitud mas grande, no el valor mas importante. Pero con eso, una tarjeta de
+ *  26 ramas —el docking real de 1M17— no dibujaba NI UNA barra: 208 numeros en una reja de texto, que es
+ *  exactamente "datos sueltos y planos".
+ *
+ *  La salida no es relajar la regla, es aplicarla por grupos: se parte por rama y, dentro de cada rama, por
+ *  UNIDAD, que es la otra mitad de "comparable" (kcal/mol y una fraccion no comparten eje aunque compartan
+ *  rama). Cada grupo con dos o mas numeros se dibuja; lo que quede solo sigue en su campo, como siempre. */
+function barsForRows(rows, title) {
+  const num = (rows || []).filter((r) => typeof r.value === "number" && isFinite(r.value) && !r.absent);
+  const grupos = new Map();
+  num.forEach((r) => {
+    const k = factKey(r.label).branch + "\u0000" + (r.unit || "");
+    if (!grupos.has(k)) grupos.set(k, []);
+    grupos.get(k).push(r);
+  });
+  const out = [];
+  grupos.forEach((suyas, k) => {
+    if (suyas.length < 2) return;
+    const unidad = k.split("\u0000")[1];
+    // Dos numeros comparten eje cuando son COMPARABLES, y eso no se supone: o BioQL declaro la misma unidad,
+    // o se mide que todos caen entre 0 y 1 —puntuaciones y fracciones, que si se comparan entre si contra el
+    // 1—. Sin eso no se dibuja nada: el primer intento puso 84,35 segundos al lado de una puntuacion de 0,53
+    // en el mismo eje, y lo que decia la barra larga era "esto duro mucho", no "esto vale mas". Es la trampa
+    // que este proyecto ya tiene escrita como regla (CLAUDE.md, el brazo clasico flojo).
+    const cero_uno = !unidad && suyas.every((r) => r.value >= 0 && r.value <= 1);
+    if (!unidad && !cero_uno) return;
+    const n = barsNode(suyas, title + (unidad ? " \u00b7 " + unidad : " \u00b7 0 to 1"), cero_uno ? 1 : 0);
+    if (n) out.push(n);
+  });
+  return out;
+}
+
 /** Una tabla que se lee de verdad: se ordena por cualquier columna, se filtra, trae TODAS sus filas y se
  *  descarga. Antes se cortaba en la fila 60 —y no oculta: cortada—, asi que de una tabla de 200 filas que
  *  BioQL habia entregado completa, 140 no estaban en ninguna parte de la ventana. */
@@ -2874,7 +2913,9 @@ function blockNode(b, host, o) {
       };
       // Pocas ramas no son una estructura que ayude: con una sola rama, agrupar solo anade un
       // titulo y un clic. Se agrupa cuando hay de verdad donde elegir.
-      const agrupar = grupos.size >= 2 && rows.length > FSHOW;
+      // En el panel SIEMPRE se agrupa por rama: `FSHOW` es Infinity ahi, y atar la decision al tope
+      // dejaba la vista abierta —la que existe para mirar 208 campos— como la unica sin las 26 ramas.
+      const agrupar = grupos.size >= 2 && (full || rows.length > FACTS_SHOWN);
       if (!agrupar) {
         const g = el("div", "facts");
         const hid = [];
@@ -2890,6 +2931,7 @@ function blockNode(b, host, o) {
           const g = el("div", "facts");
           sueltos.forEach((r) => g.appendChild(dibujaHecho(r)));
           host.appendChild(g);
+          barsForRows(sueltos, b.title || "measurements").forEach((n) => host.appendChild(n));
         }
         grupos.forEach((suyas, rama) => {
           const caja = el("div", "fact-group");
@@ -2902,18 +2944,24 @@ function blockNode(b, host, o) {
           // Plegadas en el chat, abiertas en el panel: ahi el sitio no es escaso y lo que se quiere es verlo todo.
           g.hidden = !full;
           suyas.forEach((r) => g.appendChild(dibujaHecho(r, false)));
+          // El grafico de la rama va en su propia caja, NO dentro de la reja de campos: `.facts` es una reja de
+          // columnas de 150 px y una barra metida ahi sale aplastada en una celda. Se pliega con su rama,
+          // porque una barra suelta encima de una lista cerrada no dice de que habla.
+          const gc = el("div", "grp-charts");
+          gc.hidden = !full;
+          barsForRows(suyas, rama).forEach((n) => gc.appendChild(n));
           cab.addEventListener("click", () => {
             g.hidden = !g.hidden;
+            gc.hidden = g.hidden;
             caja.classList.toggle("open", !g.hidden);
           });
           caja.classList.toggle("open", full);
           caja.appendChild(cab);
           caja.appendChild(g);
+          if (gc.firstChild) caja.appendChild(gc);
           host.appendChild(caja);
         });
       }
-      const bars = barsNode(rows.filter((r) => !r.absent), b.title || "measurements");
-      if (bars) host.appendChild(bars);
     } else if (b.type === "table") {
       // Sin titulo, tres tablas seguidas de columnas `sign / source / target` son indistinguibles.
       tableBlock(b, host, full);
@@ -3142,17 +3190,30 @@ function provStrip(card) {
 /** El cuerpo en bruto de la respuesta, entero y descargable. Es la unica seccion que no pasa por `cards.py`,
  *  y por eso es la que contesta "¿se dejo algo fuera?" sin tener que creerse a nadie. */
 function rawPane(pane, raw) {
-  let shown = raw, parsed = null;
+  let shown = raw, ok = false;
   try {
-    parsed = JSON.parse(raw);
-    shown = JSON.stringify(parsed, null, 2);
+    shown = JSON.stringify(JSON.parse(raw), null, 2);
+    ok = true;
   } catch (e) { /* no era JSON: se enseña tal cual llego */ }
-  const h = el("div", "blk-h", "what BioQL answered, unread by the card");
+  // `brain.py:272` corta el cuerpo de cada respuesta en 200 000 caracteres antes de que salga hacia esta
+  // ventana. Por encima de eso lo que hay aqui NO es la respuesta entera, y decir que si lo es seria
+  // justo la clase de afirmacion que esta app existe para no hacer. Un PDB de proteina o veinte candidatos
+  // con su dibujo pasan de ahi sin esfuerzo.
+  const cortado = raw.length >= 200000;
+  const h = el("div", "blk-h", cortado ? "what BioQL answered, CUT by the chat relay"
+                                       : "what BioQL answered, unread by the card");
   const acts = el("span", "blk-acts");
   acts.appendChild(el("span", "hash", shown.length + " characters"));
   acts.appendChild(downloadBtn("JSON", "bioql-result.json", "application/json", () => shown));
   h.appendChild(acts);
   pane.appendChild(h);
+  if (cortado) {
+    pane.appendChild(el("p", "stat-i", "The chat relay cuts every tool answer at 200 000 characters "
+                                     + "(brain.py), so this is the beginning of the answer and not all of it. "
+                                     + "The whole body is in the signed record and in BioQL's own result route."));
+  } else if (!ok) {
+    pane.appendChild(el("p", "fine", "this did not parse as JSON, so it is shown exactly as it arrived"));
+  }
   pane.appendChild(el("pre", "sdf", shown));
 }
 

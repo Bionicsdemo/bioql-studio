@@ -81,6 +81,42 @@ def recortes_sin_atar(js: str) -> list[str]:
     return malos
 
 
+def dibuja_solo_lo_comparable(js: str) -> list[str]:
+    """Dos números comparten eje sólo si comparten unidad declarada, o si TODOS caen entre 0 y 1.
+
+    El primer intento agrupaba por rama y ya está: en el docking de 1M17 eso puso `elapsed_s` 84,35 al lado de
+    `overall_score` 0,53 en el mismo eje, y la barra larga decía "esto duró mucho", no "esto vale más". Es la
+    trampa que CLAUDE.md ya tiene escrita (el brazo clásico flojo): un eje común sólo significa algo entre
+    cantidades comparables.
+    """
+    m = re.search(r"function barsForRows\(rows, title\)\s*\{(.+?)\n\}", js, re.S)
+    if not m:
+        return ["`barsForRows` ya no existe: los hechos vuelven a ser una reja de texto sin un solo dibujo"]
+    cuerpo = m.group(1)
+    malos = []
+    if "r.value >= 0 && r.value <= 1" not in cuerpo:
+        malos.append("ya no se MIDE que el grupo caiga entre 0 y 1: se esta suponiendo la escala")
+    if "if (!unidad && !cero_uno) return;" not in cuerpo:
+        malos.append("un grupo sin unidad declarada y fuera de 0..1 vuelve a compartir eje")
+    if '"\\u0000" + (r.unit || "")' not in cuerpo:
+        malos.append("ya no se parte por unidad: kcal/mol y una fraccion compartirian eje")
+    return malos
+
+
+def raw_declara_su_corte(js: str) -> list[str]:
+    """`brain.py` corta cada respuesta en 200 000 caracteres. Por encima, `Raw` NO es la respuesta entera."""
+    m = re.search(r"function rawPane\(pane, raw\)\s*\{(.+?)\n\}", js, re.S)
+    if not m:
+        return ["`rawPane` ya no existe"]
+    cuerpo = m.group(1)
+    malos = []
+    if "raw.length >= 200000" not in cuerpo:
+        malos.append("`Raw` no mira si el relevo del chat corto la respuesta")
+    if "CUT by the chat relay" not in cuerpo:
+        malos.append("una respuesta cortada se sigue leyendo como la entera")
+    return malos
+
+
 def suelta_el_visor(js: str) -> list[str]:
     malos = []
     if "_dispose" not in js:
@@ -110,6 +146,14 @@ def test_la_vista_abierta_no_recorta_nada():
     assert not recortes_sin_atar(APP_JS), recortes_sin_atar(APP_JS)
 
 
+def test_solo_se_dibuja_junto_lo_que_es_comparable():
+    assert not dibuja_solo_lo_comparable(APP_JS), dibuja_solo_lo_comparable(APP_JS)
+
+
+def test_raw_no_llama_entera_a_una_respuesta_cortada():
+    assert not raw_declara_su_corte(APP_JS), raw_declara_su_corte(APP_JS)
+
+
 def test_cerrar_un_panel_suelta_su_visor_3d():
     assert not suelta_el_visor(APP_JS), suelta_el_visor(APP_JS)
 
@@ -135,3 +179,9 @@ def test_los_guardias_fallan_cuando_el_defecto_vuelve():
 
     # 4. el visor que no se suelta
     assert suelta_el_visor(APP_JS.replace("box._dispose = () =>", "const noop = () =>"))
+
+    # 5. el eje comun de vuelta sobre lo que no es comparable
+    assert dibuja_solo_lo_comparable(APP_JS.replace("if (!unidad && !cero_uno) return;", ""))
+
+    # 6. `Raw` llamando entera a una respuesta cortada
+    assert raw_declara_su_corte(APP_JS.replace("raw.length >= 200000", "false"))
