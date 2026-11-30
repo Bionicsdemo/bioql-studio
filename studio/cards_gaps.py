@@ -93,6 +93,12 @@ def gap_blocks(payload: Any, consumed: set[str]) -> list[dict]:
     for path, node in _walk(payload):
         if not isinstance(node, dict) or "available" not in node:
             continue
+        # Una seccion que otro constructor ya reclamo NO se repite aqui. Sin esto,
+        # `per_molecule_outcome_model` salia dos veces: una con su nombre y su
+        # motivo medido, y otra como la clave cruda en la lista generica de huecos
+        # — el mismo hueco contado dos veces se lee como dos problemas.
+        if path and path in consumed:
+            continue
         av = node.get("available")
         if av is not False:
             if av is True:

@@ -1808,10 +1808,14 @@ def card(payload: Any, tool: str | None = None, meta: dict | None = None) -> dic
         # y trae la estructura y los graficos dentro. Lo demas de esta cadena rellena lo que el sobre no cubre.
         blocks += cards_viz.viz_blocks(payload, consumed)
         blocks += cards_admet.admet_blocks(payload, consumed)
-        # Antes que la cadena generica: el panel ancho de ADMET-AI salia como una tabla de 108
-        # columnas por UNA fila, y las fases clinicas no se dibujaban en ningun sitio.
+        # Antes de `cards_gaps`: si no, reclama `per_molecule_outcome_model` y
+        # `trial_design_optimization` como huecos genericos y salen DOS veces, una con
+        # su nombre y otra con la clave cruda.
         blocks += cards_clinica.tox_blocks(payload, consumed)
         blocks += cards_clinica.clinical_blocks(payload, consumed)
+        blocks += cards_clinica.program_blocks(payload, consumed)
+        # Antes que la cadena generica: el panel ancho de ADMET-AI salia como una tabla de 108
+        # columnas por UNA fila, y las fases clinicas no se dibujaban en ningun sitio.
         blocks += cards_candidates.candidate_blocks(payload, consumed)
         blocks += cards_gaps.gap_blocks(payload, consumed)
         blocks += _status_blocks(payload, consumed)

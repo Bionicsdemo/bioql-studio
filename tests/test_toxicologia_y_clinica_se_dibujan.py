@@ -199,3 +199,72 @@ def test_inyectar_el_defecto_hace_fallar_al_guardia(nombre, tmp_path):
     except Exception:
         fallo = True
     assert fallo, f"inyectado '{nombre}' y nada lo noto"
+
+
+# ------------------------------------------------------------------ el programa
+
+HIBRIDO = {
+    "program_decision": {
+        "available": True, "decision": "NO-GO", "recommendation_confidence": 1.0,
+        "economics": {"eNPV": -53.4, "eNPV_ci90": [-56.9, -50.2], "prob_eNPV_positive": 0.0},
+        "probabilities": {"cumulative_approval": 0.0274},
+        "assumptions": {"pico_ventas_musd": 1500.0, "fuente": "rangos publicados; NO son cifras de este programa"},
+        "binding_caveat": "Los costes y el pico son supuestos de industria, NO cifras de este programa.",
+    },
+    "per_molecule_outcome_model": {
+        "available": False, "reason": "no bate a la linea base",
+        "why_not_shown": "AUC 0.53 en fase I es azar (0.50)",
+        "held_out_metrics": {"phase_I": {"auc": 0.53, "f1": 0.606, "hint_f1_baseline": 0.665, "n_test": 627}},
+    },
+    "clinical_trials_landscape": {
+        "available": True, "total_trials": 14, "active_trials": 14,
+        "trials_by_phase": {"PHASE2": 7, "PHASE3": 1}, "trials_by_status": {"RECRUITING": 14},
+    },
+    "trial_design_optimization": {"available": False, "reason": "sin paridad clasica medida"},
+    "molecular_developability": {"available": True, "features": {"qed": 0.418, "mw": 393.4},
+                                 "developability_flag": "LOW", "note": "NO probabilidad de aprobacion"},
+}
+
+
+def test_las_cinco_secciones_se_dibujan():
+    c = cards.card(HIBRIDO, tool="pipeline_clinical_trial")
+    texto = json.dumps(c, ensure_ascii=False)
+    for pista in ("Decision de programa", "Modelo de resultado por molecula",
+                  "Ensayos clinicos reales", "Optimizacion del diseno", "Desarrollabilidad molecular"):
+        assert pista in texto, f"falta la seccion: {pista}"
+
+
+def test_el_enpv_nunca_sale_sin_su_intervalo():
+    c = cards.card(HIBRIDO, tool="pipeline_clinical_trial")
+    hechos = [b for b in c["blocks"] if b.get("type") == "facts" and "eNPV" in str(b.get("label"))]
+    assert hechos, "no se dibujo la decision de programa"
+    etiquetas = [r["label"] for r in hechos[0]["rows"]]
+    assert "eNPV" in etiquetas and "Intervalo 90% del eNPV" in etiquetas, (
+        "un eNPV sin su intervalo es un numero con pinta de dinero y sin su incertidumbre"
+    )
+    assert "P(eNPV > 0)" in etiquetas
+
+
+def test_los_supuestos_del_enpv_se_enseñan():
+    c = cards.card(HIBRIDO, tool="pipeline_clinical_trial")
+    t = [b for b in c["blocks"] if b.get("type") == "table" and "Supuestos" in str(b.get("label"))]
+    assert t, "un eNPV cuyos supuestos no se ven no se puede discutir"
+
+
+def test_el_modelo_que_no_se_usa_enseña_sus_numeros():
+    c = cards.card(HIBRIDO, tool="pipeline_clinical_trial")
+    t = [b for b in c["blocks"] if b.get("type") == "table" and "held-out" in str(b.get("label"))]
+    assert t, "sin sus metricas, 'no se usa' es una opinion"
+    assert t[0]["columns"] == ["Fase", "AUC", "F1 modelo", "F1 linea base", "n test"]
+    assert t[0]["rows"][0][1] == 0.53
+
+
+def test_una_seccion_reclamada_no_sale_dos_veces():
+    """`cards_gaps` repetia la clave cruda junto a la seccion ya dibujada."""
+    c = cards.card(HIBRIDO, tool="pipeline_clinical_trial")
+    au = [b.get("what") for b in c["blocks"] if b.get("type") == "absent"]
+    assert "per_molecule_outcome_model" not in au, (
+        "el mismo hueco contado dos veces se lee como dos problemas"
+    )
+    assert "trial_design_optimization" not in au
+    assert "Modelo de resultado por molecula" in au, "y el bueno, con su nombre, tiene que seguir"

@@ -243,3 +243,112 @@ def clinical_blocks(payload: Any, consumed: set[str]) -> list[dict]:
         out.append({"type": "text", "label": "Que es esta cifra",
                     "text": "Los intervalos vienen del propio modelo; la ruta no declaro mas."})
     return out
+
+
+# --------------------------------------------------------------------- el programa
+
+# Las cinco secciones que `ClinicalHybridCard.tsx` de BioQL lee y que, hasta el
+# 2026-11-30, ningun Python emitia: la tarjeta hacia `return null` y no dibujaba
+# nunca, en silencio. Ya hay productor (`clinical_hybrid.py` en BioQL), asi que
+# aqui se dibujan — incluidas las que dicen `available: False`, porque SABER por
+# que una seccion no esta es la mitad del valor de la seccion.
+
+def _mil(v: Any) -> str:
+    n = _num(v)
+    return "—" if n is None else f"{n:,.1f} M$".replace(",", " ")
+
+
+def program_blocks(payload: Any, consumed: set[str]) -> list[dict]:
+    if not isinstance(payload, dict):
+        return []
+    out: list[dict] = []
+
+    pd = payload.get("program_decision")
+    if isinstance(pd, dict) and pd.get("available"):
+        eco = pd.get("economics") or {}
+        ci = eco.get("eNPV_ci90")
+        filas = [
+            ["Decision", str(pd.get("decision") or "—")],
+            ["eNPV", _mil(eco.get("eNPV"))],
+            ["Intervalo 90% del eNPV",
+             f"{_mil((ci or [None, None])[0])} … {_mil((ci or [None, None])[1])}" if isinstance(ci, (list, tuple)) and len(ci) == 2 else "—"],
+            ["P(eNPV > 0)", _redondo(eco.get("prob_eNPV_positive"))],
+            ["Aprobacion acumulada", _redondo((pd.get("probabilities") or {}).get("cumulative_approval"), 4)],
+        ]
+        out.append({"type": "facts", "label": "Decision de programa (eNPV)",
+                    "rows": [{"label": a, "value": b} for a, b in filas], "path": "program_decision"})
+        # El aviso vinculante va SIEMPRE que exista: un eNPV sin sus supuestos es
+        # un numero con pinta de dinero que nadie puede discutir.
+        if isinstance(pd.get("binding_caveat"), str):
+            out.append({"type": "text", "label": "Sobre que se calcula", "text": pd["binding_caveat"][:600]})
+        sup = pd.get("assumptions")
+        if isinstance(sup, dict) and sup:
+            out.append({"type": "table", "label": "Supuestos del eNPV (de industria, no de este programa)",
+                        "columns": ["Supuesto", "Valor"],
+                        "rows": [[str(a), str(b)[:120]] for a, b in sup.items()],
+                        "path": "program_decision.assumptions"})
+        consumed.add("program_decision")
+    elif isinstance(pd, dict):
+        out.append({"type": "absent", "what": "Decision de programa",
+                    "why": str(pd.get("reason") or "no disponible")[:300]})
+        consumed.add("program_decision")
+
+    pm = payload.get("per_molecule_outcome_model")
+    if isinstance(pm, dict) and pm.get("available") is False:
+        # Que el modelo NO se use es el hallazgo, y sus numeros son la prueba.
+        m = pm.get("held_out_metrics")
+        out.append({"type": "absent", "what": "Modelo de resultado por molecula",
+                    "why": str(pm.get("why_not_shown") or pm.get("reason") or "")[:300]})
+        if isinstance(m, dict) and m:
+            filas = []
+            for fase, met in m.items():
+                if not isinstance(met, dict):
+                    continue
+                filas.append([str(fase), _redondo(met.get("auc")), _redondo(met.get("f1")),
+                              _redondo(met.get("hint_f1_baseline")), met.get("n_test")])
+            if filas:
+                out.append({"type": "table",
+                            "label": "Por que no se usa: su propia evaluacion en held-out",
+                            "columns": ["Fase", "AUC", "F1 modelo", "F1 linea base", "n test"],
+                            "rows": filas, "path": "per_molecule_outcome_model.held_out_metrics"})
+        consumed.add("per_molecule_outcome_model")
+
+    land = payload.get("clinical_trials_landscape")
+    if isinstance(land, dict) and land.get("available"):
+        filas = [["Ensayos encontrados", land.get("total_trials")],
+                 ["Activos", land.get("active_trials")]]
+        for clave, titulo in (("trials_by_phase", "Fase"), ("trials_by_status", "Estado")):
+            d = land.get(clave)
+            if isinstance(d, dict) and d:
+                out.append({"type": "table", "label": f"Ensayos clinicos reales por {titulo.lower()}",
+                            "columns": [titulo, "Ensayos"],
+                            "rows": [[str(a), b] for a, b in d.items()],
+                            "path": f"clinical_trials_landscape.{clave}"})
+        out.append({"type": "facts", "label": "Panorama de ensayos (ClinicalTrials.gov)",
+                    "rows": [{"label": a, "value": b} for a, b in filas],
+                    "path": "clinical_trials_landscape"})
+        consumed.add("clinical_trials_landscape")
+    elif isinstance(land, dict):
+        out.append({"type": "absent", "what": "Panorama de ensayos clinicos",
+                    "why": str(land.get("reason") or "")[:300]})
+        consumed.add("clinical_trials_landscape")
+
+    for clave, nombre in (("trial_design_optimization", "Optimizacion del diseno del ensayo"),
+                          ("molecular_developability", "Desarrollabilidad molecular")):
+        d = payload.get(clave)
+        if not isinstance(d, dict):
+            continue
+        if d.get("available"):
+            f = d.get("features") or {}
+            filas = [{"label": a, "value": b} for a, b in f.items()]
+            if d.get("developability_flag"):
+                filas.append({"label": "Veredicto", "value": d["developability_flag"]})
+            if filas:
+                out.append({"type": "facts", "label": nombre, "rows": filas, "path": clave})
+            if isinstance(d.get("note"), str):
+                out.append({"type": "text", "label": nombre + " — que NO es", "text": d["note"][:400]})
+        else:
+            out.append({"type": "absent", "what": nombre, "why": str(d.get("reason") or "")[:300]})
+        consumed.add(clave)
+
+    return out
