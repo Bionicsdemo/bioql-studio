@@ -40,6 +40,36 @@ MODE_KEYS = ("quantum_execution", "execution_mode", "quantum_engine", "backend",
 # quiet the moment the tokeniser was added.
 HARDWARE_SAYS = re.compile(r"\b(ibm|ibmq|heron|fez|kingston|marrakesh|torino|garnet|ionq|quantinuum|rigetti|"
                            r"real hardware|on hardware)\b", re.I)
+# Una NEGACION delante del nombre de un fabricante no es una afirmacion.
+#
+# `"local (Aer simulator / classical ML) — NOT IBM quantum hardware"` dice,
+# con esas palabras, que NO corrio en IBM. El verificador lo marcaba como
+# "names real quantum hardware" porque `\bibm\b` casa dentro de la frase y
+# nadie miraba el `NOT` que tiene delante. Medido el 2026-11-30: de 96
+# resultados verificados, el UNICO marcado en rojo lo estaba por esto.
+#
+# Un verificador que grita con una etiqueta honesta es peor que ninguno: enseña
+# a ignorarlo, y entonces el dia que marque algo de verdad nadie lo mira.
+# La ventana es CORTA a proposito: la negacion tiene que gobernar el nombre del
+# fabricante, no estar sueltea en la misma frase. Con 40 caracteres,
+# `"not a simulator — ran on ibm_fez"` quedaba exento -- un `not` cualquiera
+# servia de salvoconducto para el chip que viniera despues, que es un agujero
+# peor que el falso positivo que esto venia a cerrar. Lo encontro el guardia de
+# este mismo arreglo. Ocho caracteres cubren "NOT IBM" y "no IBM hardware" y no
+# alcanzan a una afirmacion que venga detras.
+# Como MUCHO dos palabras entre la negacion y el fabricante: la negacion tiene
+# que GOBERNAR el nombre, no andar suelta en la misma frase. Con una ventana
+# ancha, `"not a simulator — ran on ibm_fez"` quedaba exento y un `not`
+# cualquiera servia de salvoconducto para el chip que viniera despues -- un
+# agujero peor que el falso positivo que esto venia a cerrar. Lo encontro el
+# guardia de este mismo arreglo.
+#   "NOT IBM quantum hardware"        0 palabras  -> niega
+#   "never ran on IBM"                2 palabras  -> niega
+#   "not a simulator - ran on ibm"    4 palabras  -> NO niega, y se marca
+NIEGA_HARDWARE = re.compile(
+    r"\b(?:not|no|sin|never|non)\b(?:\s+\w+){0,2}[\s\-—]*\b(ibm|ibmq|heron|fez|kingston|"
+    r"marrakesh|torino|garnet|ionq|quantinuum|rigetti|real hardware|on hardware)\b", re.I)
+
 SELECTION = re.compile(r"(?:^|_)(sqd|determinant|selected_determinants|cisd|subspace)(?:$|_)", re.I)
 ADVANTAGE = re.compile(r"\b(quantum advantage|outperform|better than classical|speedup|supremacy)\b", re.I)
 CLASSICAL_ARM = ("classical_baseline", "classical_arm", "baseline", "hdiag", "bare_coupling", "classical_reference",
@@ -141,7 +171,17 @@ def check(result: Any, provenance: dict | None = None) -> list[dict]:
     # ADMET run was caught only through `quantum_backend: "NONE"` and some leaf prose. Same blind spot hid
     # `aer_simulator`.
     classical = [(p, v) for p, v in modes if CLASSICAL_SAYS.search(tokens(v)) or v.strip().upper() in ("NONE", "N/A")]
-    hardware = [(p, v) for p, v in modes if HARDWARE_SAYS.search(tokens(v))]
+    # Un campo NO es una afirmacion de hardware si (a) lo niega con palabras, o
+    # (b) el MISMO campo se declara clasico. Una etiqueta que dice
+    # "classical ML - NOT IBM quantum hardware" es una DESMENTIDA, no una
+    # afirmacion, y leerla al reves convierte al verificador en ruido.
+    # Solo la negacion EXPLICITA exime. Excluir ademas todo lo que mencione un
+    # simulador era demasiado ancho: una cadena puede nombrar un simulador Y
+    # reclamar un chip ("not a simulator - ran on ibm_fez"), y esa exclusion la
+    # dejaba pasar. Una desmentida se escribe; no se deduce de que aparezca la
+    # palabra "simulator" en algun sitio.
+    hardware = [(p, v) for p, v in modes
+                if HARDWARE_SAYS.search(tokens(v)) and not NIEGA_HARDWARE.search(v)]
     real = prov.get("is_real_hardware")
     jobs = list(prov.get("ibm_job_ids") or [])
 
