@@ -1078,7 +1078,11 @@ def make_handler(s: Studio):
                     from studio import render3d
                     r = render3d.render(str(b.get("data") or ""), str(b.get("format") or ""),
                                         style=str(b.get("style") or "cartoon"),
-                                        width=int(b.get("width") or 1000), height=int(b.get("height") or 760))
+                                        width=int(b.get("width") or 1000), height=int(b.get("height") or 760),
+                                        # El ligando entra en la MISMA foto: una proteina pelada no es
+                                        # el complejo, y eso era lo que mandaba el boton de la ventana.
+                                        ligand=str(b.get("ligand") or ""),
+                                        ligand_fmt=str(b.get("ligand_format") or ""))
                     if r.resolved:
                         return self._json({"state": "RESOLVED", "source": "pymol", "detail": r.detail,
                                            "value": r.value})

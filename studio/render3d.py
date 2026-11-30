@@ -98,7 +98,57 @@ def version(exe: str | None = None) -> Resolution:
     return unresolvable("pymol", f"PyMOL answered without a version (exit {r.returncode})")
 
 
-def render(data: str, fmt: str, style: str = "cartoon", width: int = 1000, height: int = 760) -> Resolution:
+
+# `pdbqt` es un PDB con dos columnas mas (carga parcial y tipo de atomo de
+# AutoDock) y, cuando trae varias poses, un MODEL por pose. PyMOL no lo lee por
+# extension, asi que se convierte: la PRIMERA pose —que es la mejor, las de
+# Vina vienen ordenadas por energia— y las columnas hasta la 66, que son las del
+# PDB. Sin esto, la pose del acople llegaba aqui y volvia ABSENT.
+def pdbqt_a_pdb(texto: str) -> str:
+    lineas, dentro_de_un_modelo = [], False
+    for ln in texto.splitlines():
+        if ln.startswith("MODEL"):
+            if dentro_de_un_modelo:
+                break                      # la segunda pose no entra
+            dentro_de_un_modelo = True
+            continue
+        if ln.startswith("ENDMDL"):
+            break
+        if ln.startswith(("ATOM", "HETATM")) and len(ln) >= 54:
+            lineas.append(ln[:66])
+    return "\n".join(lineas) + "\nEND\n"
+
+
+def preparar(data: str, fmt: str) -> tuple[str, str | None]:
+    """(texto, extension) listos para el disco, o (texto, None) si el formato no se escribe."""
+    clave = str(fmt).strip().lower()
+    if clave == "pdbqt":
+        return pdbqt_a_pdb(data), "pdb"
+    return data, EXT.get(clave)
+
+
+# Lo que el cristal traia dentro, que no es de esta corrida.
+#
+# El `protein_pdb` de 1M17 llega con AQ4 (29 atomos: la erlotinib con la que se
+# resolvio la estructura) y 20 aguas. Si se dibuja junto a la pose calculada hay
+# DOS ligandos en el mismo hueco y nadie puede decir cual es el resultado. Para
+# una figura de ESTA corrida, el del cristal sobra —y se dice cuantos atomos se
+# quitaron, porque quitar datos en silencio es su propio defecto.
+def sin_lo_del_cristal(texto: str) -> tuple[str, int, list[str]]:
+    fuera, nombres = 0, []
+    guardadas = []
+    for ln in texto.splitlines():
+        if ln.startswith("HETATM"):
+            fuera += 1
+            res = ln[17:20].strip()
+            if res and res != "HOH" and res not in nombres:
+                nombres.append(res)
+            continue
+        guardadas.append(ln)
+    return "\n".join(guardadas) + "\n", fuera, nombres
+
+def render(data: str, fmt: str, style: str = "cartoon", width: int = 1000, height: int = 760,
+           ligand: str = "", ligand_fmt: str = "", keep_crystal: bool = False) -> Resolution:
     """One structure, ray-traced. RESOLVED carries `{png_base64, seconds, pymol, style, width, height}`.
 
     The three states are kept apart on purpose: no PyMOL on this Mac is ABSENT (ask somebody to install it), and a
@@ -110,9 +160,23 @@ def render(data: str, fmt: str, style: str = "cartoon", width: int = 1000, heigh
     if len(data) > MAX_BYTES:
         return absent("pymol", f"the structure is {len(data)} bytes and this renderer takes at most {MAX_BYTES}; "
                                f"it is not cut down, because a cut structure is a different molecule")
-    ext = EXT.get(str(fmt).strip().lower())
+    data, ext = preparar(data, fmt)
     if ext is None:
-        return absent("pymol", f"{fmt!r} is not a format this renderer writes to disk ({', '.join(sorted(EXT))})")
+        return absent("pymol", f"{fmt!r} is not a format this renderer writes to disk "
+                               f"({', '.join(sorted(list(EXT) + ['pdbqt']))})")
+    # El ligando va DENTRO de la misma foto: una proteina pelada no es el complejo,
+    # y el boton de la ventana mandaba exactamente eso.
+    quitados, cristal = 0, []
+    if ligand.strip():
+        lig_txt, lig_ext = preparar(ligand, ligand_fmt or fmt)
+        if lig_ext is None:
+            return absent("pymol", f"{ligand_fmt!r} is not a format this renderer writes to disk")
+        if ext == "pdb" and lig_ext == "pdb":
+            if not keep_crystal:
+                data, quitados, cristal = sin_lo_del_cristal(data)
+            data = data.rstrip("\n") + "\n" + lig_txt
+        else:
+            return absent("pymol", "the receptor and the ligand have to be PDB-shaped to go in one picture")
     look = STYLES.get(str(style).strip().lower())
     if look is None:
         return absent("pymol", f"{style!r} is not one of the styles ({', '.join(sorted(STYLES))})")
@@ -146,6 +210,9 @@ def render(data: str, fmt: str, style: str = "cartoon", width: int = 1000, heigh
         ver = version(exe)
         return resolved({"png_base64": png, "seconds": seconds, "style": str(style).strip().lower(),
                          "width": w, "height": h,
+                         "has_ligand": bool(ligand.strip()),
+                         # Quitar datos en silencio es su propio defecto: se dice QUE se quito.
+                         "removed_het": quitados, "crystal_ligands": cristal,
                          "pymol": ver.value if ver.resolved else None},
                         "pymol", f"{exe} -cq · ray {w}x{h} · {seconds}s")
     finally:

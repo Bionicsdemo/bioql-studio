@@ -1761,6 +1761,44 @@ const STRUCT_STYLE = {
  * Las imagenes son `data:image/png`, que `img-src 'self' data:` ya permite; no hace falta tocar la politica. Se
  * precargan todas antes de dejar recorrer, porque un raspador que parpadea mientras carga es peor que ninguno.
  */
+/** Quien es el receptor y quien el ligando, con UNA sola definicion.
+ *
+ * El acople devuelve su mejor pose como `best_pose_pdbqt`, y `cards.py` le pone
+ * `role: "pose"`. Los dos botones de PyMOL buscaban `role === "ligand" ||
+ * role === "molecule"`, asi que la pose NO contaba como ligando: el boton de la
+ * foto renderizaba la proteina pelada y el de la pelicula daba una orbita sin
+ * nada dentro. Es exactamente el defecto que se cerro en el visor 3Dmol el
+ * 2026-11-29 y que quedo vivo en estos dos, porque cada uno traia su propio
+ * selector escrito a mano.
+ */
+const ROLES_LIGANDO = ["pose", "ligand", "molecule"];
+const ROLES_RECEPTOR = ["protein", "complex", "pocket", "structure"];
+
+function receptorPart(parts) {
+  return parts.find((p) => ROLES_RECEPTOR.indexOf(p.role) >= 0)
+      || parts.find((p) => ROLES_LIGANDO.indexOf(p.role) < 0)
+      || parts[0];
+}
+
+function ligandPart(parts, rec) {
+  return parts.find((p) => p !== rec && ROLES_LIGANDO.indexOf(p.role) >= 0) || null;
+}
+
+/** Lo que se quito del receptor antes de dibujarlo, dicho en el pie.
+ *
+ * El `protein_pdb` de un PDB cristalografico trae el ligando con el que se
+ * resolvio la estructura (en 1M17, AQ4: erlotinib, 29 atomos) y sus aguas.
+ * Dibujarlo junto a la pose calculada pone DOS copias de la misma molecula en el
+ * mismo hueco y nadie puede decir cual es el resultado de la corrida. Se quita,
+ * y se dice — porque quitar datos en silencio es su propio defecto.
+ */
+function crystalNote(v) {
+  if (!v || !v.removed_het) return "";
+  const quien = (v.crystal_ligands || []).join(", ");
+  return " · " + v.removed_het + " crystal heteroatom(s) left out"
+       + (quien ? " (" + quien + " and waters, from the crystal, not from this run)" : " (waters)");
+}
+
 function filmPlayer(box, v) {
   const fig = el("figure", "film");
   const img = el("img", "film-frame");
@@ -1794,7 +1832,8 @@ function filmPlayer(box, v) {
   fig.appendChild(el("figcaption", "fine",
     `PyMOL ${v.pymol || "?"} · ${n} frames · ${v.per_frame}s each (${v.seconds}s in total) · `
     + `${v.width}x${v.height} · ${v.motion === "approach" ? "approach into the site"
-        : v.has_ligand ? "orbit (the ligand is not one compact molecule)" : "orbit (no separate ligand)"}`));
+        : v.has_ligand ? "orbit (the ligand is not one compact molecule)" : "orbit (no separate ligand)"}`
+    + crystalNote(v)));
   // Lo que la pelicula NO es. El ultimo fotograma es la pose calculada; el camino hasta ella es una
   // recta dibujada por esta ventana, y quien mira un acercamiento tiene que saber cual de las dos cosas
   // esta viendo antes de leerle una historia de union.
@@ -1962,7 +2001,7 @@ function structureNode(b) {
         // mismo sistema de coordenadas, asi que la proteina de BioQL y la pose del resultado encajan.
         const dentro = [{ role: "protein", format: "pdb", data: v.protein_pdb,
                           path: b.receptor_offer.pdb_id, bytes: v.protein_pdb.length }]
-          .concat(parts.filter((p) => p.role === "pose" || p.role === "ligand" || p.role === "molecule"));
+          .concat(parts.filter((p) => ROLES_LIGANDO.indexOf(p.role) >= 0));
         const bloque = Object.assign({}, b, { parts: dentro, receptor_offer: null,
                                               receptor_note: receptorNote(v, dentro) });
         const fresco = structureNode(bloque);
@@ -2009,12 +2048,19 @@ function structureNode(b) {
   });
 
   ray.addEventListener("click", async () => {
-    const part = parts.find((p) => p.role !== "ligand") || parts[0];
+    // El receptor y SU ligando, en la misma foto. Antes se mandaba
+    // `parts.find(p => p.role !== "ligand")`, que con [proteina, pose] es la
+    // proteina PELADA: la foto salia sin el resultado dentro.
+    const part = receptorPart(parts);
+    const suyo = ligandPart(parts, part);
     ray.disabled = true;
     const was = ray.textContent;
     ray.textContent = "rendering…";
     try {
-      const got = await api("/api/render3d", { data: part.data, format: part.format, style: "cartoon" });
+      const got = await api("/api/render3d", {
+        data: part.data, format: part.format, style: "cartoon",
+        ligand: suyo ? suyo.data : "", ligand_format: suyo ? suyo.format : "",
+      });
       const r = got.body;
       if (r && r.state === "RESOLVED" && r.value && r.value.png_base64) {
         const f = el("figure", "shot-fig");
@@ -2023,7 +2069,9 @@ function structureNode(b) {
         img.alt = "structure rendered with PyMOL";
         f.appendChild(img);
         f.appendChild(el("figcaption", "fine",
-          `PyMOL ${r.value.pymol || "?"} · ${part.format} · ${r.value.seconds}s · ${r.value.width}x${r.value.height}`));
+          `PyMOL ${r.value.pymol || "?"} · ${part.format} · ${r.value.seconds}s · ${r.value.width}x${r.value.height}`
+          + (r.value.has_ligand ? " · receptor and the computed ligand" : " · receptor only")
+          + crystalNote(r.value)));
         box.appendChild(f);
         ray.remove();
         return;
@@ -2042,9 +2090,8 @@ function structureNode(b) {
   film.addEventListener("click", async () => {
     // El receptor es la parte grande; el ligando, la pequeña. Si solo hay una, PyMOL filma una órbita y lo dice:
     // una aproximación que nadie calculó no se anima como si existiera.
-    const rec = parts.find((p) => p.role === "protein" || p.role === "complex" || p.role === "pocket"
-                                  || p.role === "structure") || parts[0];
-    const lig = parts.find((p) => p !== rec && (p.role === "ligand" || p.role === "molecule"));
+    const rec = receptorPart(parts);
+    const lig = ligandPart(parts, rec);
     film.disabled = true;
     const was = film.textContent;
     film.textContent = "rendering…";
@@ -2103,7 +2150,7 @@ function structureNode(b) {
       // Una POSE es un ligando: es el ligando colocado donde el acople lo puso. Dejarla fuera de esta
       // cuenta dejaba sin camara y sin boton de bolsillo justo al caso que mas lo pide — una pose dentro de
       // su receptor — en cuanto el receptor llegaba por separado.
-      const lig = parts.findIndex((p) => p.role === "ligand" || p.role === "molecule" || p.role === "pose");
+      const lig = parts.findIndex((p) => ROLES_LIGANDO.indexOf(p.role) >= 0);
       viewer.zoomTo();
       if (lig >= 0 && parts.length > 1) viewer.center({ model: lig }, 0);
       viewer.render();

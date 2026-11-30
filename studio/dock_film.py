@@ -39,7 +39,7 @@ import time
 from pathlib import Path
 
 from . import home
-from .render3d import EXT, MAX_BYTES, binary, version
+from .render3d import EXT, MAX_BYTES, binary, preparar, sin_lo_del_cristal, version
 from .resolution import Resolution, absent, resolved, unresolvable
 
 FRAMES_DEFAULT = 24
@@ -234,10 +234,13 @@ def _save_gif(files: list[Path], work: Path) -> tuple[str | None, str | None]:
 
 def _write(work: Path, name: str, data: str, fmt: str) -> tuple[Path | None, Resolution | None]:
     """One structure onto disk, with the extension PyMOL reads its format from."""
-    ext = EXT.get(str(fmt).strip().lower())
+    # `preparar` convierte un pdbqt (la pose del acople) al PDB que PyMOL lee. Sin
+    # esto la pose llegaba aqui y volvia ABSENT, asi que el boton de la ventana no
+    # filmaba nada sobre un acople real.
+    data, ext = preparar(data, fmt)
     if ext is None:
         return None, absent("pymol", f"{fmt!r} is not a format this renderer writes "
-                                     f"({', '.join(sorted(EXT))})")
+                                     f"({', '.join(sorted(list(EXT) + ['pdbqt']))})")
     if len(data) > MAX_BYTES:
         return None, absent("pymol", f"{name} is {len(data)} bytes and the cap is {MAX_BYTES}; it is not cut "
                                      f"down, because a cut structure is a different molecule")
@@ -262,6 +265,15 @@ def film(receptor: str, receptor_fmt: str, ligand: str = "", ligand_fmt: str = "
     """
     if not isinstance(receptor, str) or not receptor.strip():
         return absent("pymol", "there is no structure to film")
+    # La erlotinib del CRISTAL (AQ4, 29 atomos) y 20 aguas viajan dentro del
+    # `protein_pdb` de 1M17. Filmar la pose entrando en un hueco que ya tiene otra
+    # copia de la misma molecula pone dos ligandos encima y traza el surface
+    # alrededor de los dos. Para una pelicula de ESTA corrida, el del cristal sobra.
+    quitados, cristal = 0, []
+    if ligand.strip() and str(receptor_fmt).strip().lower() in ("pdb", "pdbqt"):
+        receptor, quitados, cristal = sin_lo_del_cristal(
+            preparar(receptor, receptor_fmt)[0])
+        receptor_fmt = "pdb"
     n = max(2, min(FRAMES_MAX, int(n_frames)))
     w, h = max(200, min(MAX_PX, int(width))), max(200, min(MAX_PX, int(height)))
     exe = binary()
@@ -322,6 +334,7 @@ def film(receptor: str, receptor_fmt: str, ligand: str = "", ligand_fmt: str = "
                          "gif_path": guardado, "gif_why": gif_why,
                          "per_frame": round(seconds / len(frames), 2), "width": w, "height": h,
                          "has_ligand": bool(lig),
+                         "removed_het": quitados, "crystal_ligands": cristal,
                          "motion": movimiento,
                          # El camino es un DIBUJO. Vina devuelve una pose, no una trayectoria, y esta
                          # entrada es una recta por el eje centro-del-receptor -> sitio. La pose final
