@@ -28,7 +28,8 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
-from . import NAME, VERSION, connection_signature, resolve_api_key, resolve_server
+from . import (NAME, VERSION, api_key_fingerprint, connection_signature, resolve_api_key,
+               resolve_server)
 from . import allowlist as al
 from . import ledger
 from . import stages
@@ -626,4 +627,21 @@ class Adapter:
                                                              and isinstance(res.value, dict) else None))
                                  if res is not None else None,
                        "seconds": round(time.time() - began, 3), "by": by, "approved_by": approved_by or None,
+                       # QUIEN, no solo POR DONDE.
+                       #
+                       # `by` dice el CANAL ("window", "cli", "claude"), y con una sola
+                       # clave compartida 26.890 lineas decian "window" sin decir que
+                       # ventana ni de quien. Para 21 CFR Part 11 una accion tiene que ser
+                       # atribuible a una persona identificada; un canal no lo es.
+                       #
+                       # Lo que se graba es la HUELLA de la clave que fue en la peticion
+                       # --ocho caracteres de sha256, nunca la clave-- porque la clave es
+                       # lo que el servidor valida contra una identidad. Con una clave por
+                       # persona, cada linea queda atribuida; con la compartida de hoy,
+                       # queda al menos atribuida a ESA clave, y el cambio a claves por
+                       # persona no necesita tocar el registro otra vez.
+                       #
+                       # Es la misma razon por la que se cerro el login como root en la VM:
+                       # con todos entrando igual, ninguna accion es de nadie.
+                       "key_fp": api_key_fingerprint() if self._key else None,
                        "group": group, **(note or {})})
