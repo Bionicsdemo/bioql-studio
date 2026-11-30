@@ -197,6 +197,7 @@ for i in range(n_frames):
     # The parent counts THESE lines, not the files it hoped for.
     print("FILMFRAME %d %s" % (i, "ok" if os.path.isfile(out) and os.path.getsize(out) else "empty"))
 
+print("FILMMOTION %s" % ("approach" if approach_ok else "orbit"))
 print("FILMDONE %d" % n_frames)
 '''
 
@@ -249,7 +250,10 @@ def film(receptor: str, receptor_fmt: str, ligand: str = "", ligand_fmt: str = "
          n_frames: int = FRAMES_DEFAULT, width: int = 900, height: int = 640) -> Resolution:
     """A ray-traced approach, frame by frame.
 
-    RESOLVED carries `{frames: [png_base64, ...], n_frames, seconds, per_frame, pymol, width, height, has_ligand}`.
+    RESOLVED carries `{frames: [png_base64, ...], n_frames, seconds, per_frame, pymol, width, height,
+    has_ligand, motion, motion_note}`. `motion` es "approach" u "orbit", y `motion_note` dice que la
+    entrada es una recta dibujada, no una trayectoria medida: la pose final es la calculada, el camino
+    hasta ella no lo calculo nadie.
 
     ABSENT is about this Mac or this request — no PyMOL installed, no structure text, a format PyMOL does not read.
     UNRESOLVABLE is PyMOL there and not delivering: a crash, a hang, or fewer frames than were asked for. The last
@@ -293,6 +297,12 @@ def film(receptor: str, receptor_fmt: str, ligand: str = "", ligand_fmt: str = "
             return unresolvable("pymol", f"{type(err).__name__}: {str(err)[:160]}")
         seconds = round(time.monotonic() - started, 2)
 
+        # Que movimiento hizo de verdad, dicho por el guion. Sin esto la ventana
+        # ponia "ligand close-up" para una entrada y para una orbita por igual.
+        movimiento = "orbit"
+        for ln in (r.stdout or "").splitlines():
+            if ln.startswith("FILMMOTION "):
+                movimiento = ln.split()[1]
         said = [ln.split() for ln in (r.stdout or "").splitlines() if ln.startswith("FILMFRAME ")]
         ok = {int(p[1]) for p in said if len(p) > 2 and p[2] == "ok"}
         files = sorted(out_dir.glob("frame_*.png"))
@@ -311,7 +321,18 @@ def film(receptor: str, receptor_fmt: str, ligand: str = "", ligand_fmt: str = "
         return resolved({"frames": frames, "n_frames": len(frames), "seconds": seconds,
                          "gif_path": guardado, "gif_why": gif_why,
                          "per_frame": round(seconds / len(frames), 2), "width": w, "height": h,
-                         "has_ligand": bool(lig), "pymol": ver.value if ver.resolved else None},
+                         "has_ligand": bool(lig),
+                         "motion": movimiento,
+                         # El camino es un DIBUJO. Vina devuelve una pose, no una trayectoria, y esta
+                         # entrada es una recta por el eje centro-del-receptor -> sitio. La pose final
+                         # si es la calculada; como llega hasta ella, no.
+                         "motion_note": (
+                             "straight-line approach along the receptor-to-site axis; the final frame is "
+                             "the computed pose, the path into it is an illustration and was not computed"
+                             if movimiento == "approach"
+                             else "camera orbit; no approach was animated because none was computed"
+                         ),
+                         "pymol": ver.value if ver.resolved else None},
                         "pymol", f"{exe} · {len(frames)} frames ray {w}x{h} · {seconds}s "
                                  f"({round(seconds / len(frames), 2)}s/frame)")
     finally:

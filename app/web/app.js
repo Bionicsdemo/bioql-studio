@@ -1776,7 +1776,7 @@ function filmPlayer(box, v) {
   const bar = el("div", "film-bar");
   const play = el("button", "tool film-play", "▶");
   play.type = "button";
-  play.title = "Reproducir / pausar (espacio)";
+  play.title = "Play / pause (space)";
   const time = document.createElement("input");
   time.type = "range";
   time.className = "film-time";
@@ -1793,7 +1793,15 @@ function filmPlayer(box, v) {
 
   fig.appendChild(el("figcaption", "fine",
     `PyMOL ${v.pymol || "?"} · ${n} frames · ${v.per_frame}s each (${v.seconds}s in total) · `
-    + `${v.width}x${v.height} · ${v.has_ligand ? "ligand close-up" : "orbit (no separate ligand)"}`));
+    + `${v.width}x${v.height} · ${v.motion === "approach" ? "approach into the site"
+        : v.has_ligand ? "orbit (the ligand is not one compact molecule)" : "orbit (no separate ligand)"}`));
+  // Lo que la pelicula NO es. El ultimo fotograma es la pose calculada; el camino hasta ella es una
+  // recta dibujada por esta ventana, y quien mira un acercamiento tiene que saber cual de las dos cosas
+  // esta viendo antes de leerle una historia de union.
+  if (v.motion_note) {
+    const aviso = el("p", "fine film-note", v.motion_note);
+    fig.appendChild(aviso);
+  }
   // El fichero, para enseñárselo a alguien. Si este Python no tiene PIL no hay GIF y se dice por qué: la
   // película sigue entera y recorrible, que es lo que importa.
   if (v.gif_path) {
@@ -2021,10 +2029,10 @@ function structureNode(b) {
         return;
       }
       // ABSENT y UNRESOLVABLE son respuestas distintas y se dicen distintas: "no esta instalado" no es "fallo".
-      note.textContent = (r && r.state === "ABSENT" ? "PyMOL: " : "PyMOL no pudo: ")
+      note.textContent = (r && r.state === "ABSENT" ? "PyMOL: " : "PyMOL could not: ")
         + ((r && r.detail) || "no answer");
     } catch (e) {
-      note.textContent = "PyMOL no pudo: " + String((e && e.message) || e);
+      note.textContent = "PyMOL could not: " + String((e && e.message) || e);
     } finally {
       ray.disabled = false;
       ray.textContent = was;
