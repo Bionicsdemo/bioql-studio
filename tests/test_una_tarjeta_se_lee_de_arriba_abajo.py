@@ -120,7 +120,12 @@ def test_las_ausencias_no_son_un_muro(tarjeta):
 
 def test_no_se_esconde_un_tercio_de_los_datos(tarjeta):
     """Habia un "86 of 206 facts are not shown" al pie. Para un revisor eso es descalificador."""
-    filas = sum(len(b.get("rows", [])) for b in tarjeta["blocks"] if b["type"] == "facts")
+    # La cabecera de informe NO cuenta: sus filas son un resumen de datos que ya
+    # estan abajo, no datos nuevos. Contarlas haria subir el total sin que se
+    # ensene ni un campo mas, y lo que este guardia vigila es que no se esconda
+    # nada, no cuantas veces se repite.
+    filas = sum(len(b.get("rows", [])) for b in tarjeta["blocks"]
+                if b["type"] == "facts" and b.get("path") != "__informe__")
     assert filas == 206, filas
     for b in tarjeta["blocks"]:
         assert "not shown" not in str(b.get("text") or ""), b.get("text")

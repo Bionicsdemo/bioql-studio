@@ -2923,7 +2923,12 @@ function tableBlock(b, host, full) {
     if (full) {
       const acts = el("span", "blk-acts");
       acts.appendChild(downloadBtn("CSV", (b.label || "table").replace(/[^\w.-]+/g, "_") + ".csv",
-                                   "text/csv;charset=utf-8", () => toCsv(cols, rows)));
+                                   // El CSV lleva el valor ENTERO. La pantalla recorta a seis
+                                   // cifras porque 0.3333333337000839 no se lee; el fichero que
+                                   // alguien analiza no se recorta, o seria perdida de informacion
+                                   // disfrazada de limpieza.
+                                   "text/csv;charset=utf-8",
+                                   () => toCsv(cols, b.rows_exact || rows)));
       h.appendChild(acts);
     }
     scope.appendChild(h);

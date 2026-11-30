@@ -62,7 +62,7 @@ import math
 import re
 from typing import Any
 
-from . import cards_admet, cards_clinica, cards_candidates, cards_gaps, cards_viz
+from . import cards_admet, cards_clinica, cards_candidates, cards_gaps, cards_informe, cards_viz
 
 KINDS = ("molecule", "admet", "docking", "structure", "screening", "pipeline", "job", "catalogue", "table", "text")
 BLOCK_TYPES = ("headline", "facts", "table", "molecule2d", "molecule3d", "chart_image", "status", "gates",
@@ -512,6 +512,39 @@ def _uniform_objects(v: Any) -> bool:
     return bool(set(items[0]) & set(items[1]))
 
 
+
+def _legible(v: Any) -> Any:
+    """Un numero como se lee, no como se almacena.
+
+    `0.3333333337000839` y `-4.73436529325789` no son mas precisos en pantalla:
+    son ILEGIBLES. Diecisiete cifras significativas en una tabla de veinte
+    columnas es lo que convierte un resultado bueno en una pared, y es lo que el
+    dueño estaba mirando el 2026-11-30 cuando dijo que no entendia nada.
+
+    Se recorta a SEIS cifras significativas, que es mas de lo que cualquiera
+    compara a ojo y mas de lo que ningun ensayo mide. Lo que NO se toca:
+
+      * los enteros, que son cuentas y no medidas;
+      * lo que ya es corto, porque redondear un 0.52 no mejora nada;
+      * la exportacion a CSV y el JSON crudo, que siguen llevando el valor
+        entero -- el recorte es de la VISTA, no del dato. Un numero recortado en
+        pantalla y completo en el fichero es honesto; uno recortado en los dos
+        seria perdida de informacion.
+
+    Y nunca convierte a cero: un 6.148e-10 se queda en notacion cientifica,
+    porque "muy pequeno" y "cero" son cosas distintas y confundirlas es
+    exactamente lo que CLAUDE.md prohibe.
+    """
+    if isinstance(v, bool) or not isinstance(v, float):
+        return v
+    if v != v or v in (float("inf"), float("-inf")):
+        return v
+    if v == int(v) and abs(v) < 1e15:
+        return int(v)
+    corto = f"{v:.6g}"
+    return float(corto) if "e" not in corto and "E" not in corto else corto
+
+
 def _table(items: list, label: str) -> list[dict]:
     """A list of uniform objects as a table, with one `absent` block per column that has a missing cell.
 
@@ -530,19 +563,24 @@ def _table(items: list, label: str) -> list[dict]:
     kept = rows_in[:MAX_TABLE_ROWS]
     body: list[list] = []
     missing: dict[str, list[tuple[int, str]]] = {}
+    exactas: list[list] = []
     for i, r in enumerate(kept):
-        line = []
+        line, exacta = [], []
         for c in columns:
             raw = r.get(c)
             why = _honest_absent(raw) if c in r else "the row does not carry this field"
             if why is not None:
                 missing.setdefault(c, []).append((i, why))
                 line.append(ABSENT_CELL)
+                exacta.append(ABSENT_CELL)
                 continue
             v = raw.get("value") if _honest(raw) else raw
-            line.append(v if _is_scalar(v) and not isinstance(v, str) else
-                        (v if isinstance(v, str) and len(v) <= 200 else _short_json(v)))
+            crudo = v if _is_scalar(v) and not isinstance(v, str) else (
+                v if isinstance(v, str) and len(v) <= 200 else _short_json(v))
+            exacta.append(crudo)
+            line.append(_legible(crudo) if _is_scalar(crudo) and not isinstance(crudo, str) else crudo)
         body.append(line)
+        exactas.append(exacta)
     # The unit belongs to the column, so it is said once, in the header.
     head = []
     for c in columns:
@@ -552,7 +590,31 @@ def _table(items: list, label: str) -> list[dict]:
     # El titulo no es adorno: una tabla con columnas `sign / source / target` y sin nombre no dice
     # si son interacciones de genes, contactos del ligando o aristas de una ruta. El dueño veia tres
     # tablas seguidas sin titulo el 2026-11-25 y no podia distinguirlas.
+    # Una columna que sale `absent` en TODAS las filas no se dibuja.
+    #
+    # La regla de no dejar celdas en blanco sigue entera: lo que desaparece no es
+    # la informacion, es su repeticion. El bloque `absent` de abajo ya dice "every
+    # row" y el motivo, una vez. Mantener ademas la columna escribe la palabra
+    # "absent" tantas veces como filas haya y empuja los datos de verdad fuera de
+    # la pantalla. Medido sobre el registro firmado: de sus 22 campos, SEIS estan
+    # vacios en el 96-99% de las llamadas (approved_by, wanted_hardware, findings,
+    # job_id, group, args), asi que la tabla salia con seis columnas de "absent"
+    # repetido y las 27.015 llamadas encadenadas se leian como ruido.
+    #
+    # Donde si se queda es donde informa: si la columna tiene valor en unas filas
+    # y no en otras, la celda `absent` dice CUALES, y eso no lo dice el bloque.
+    vacias = {c for c, hits in missing.items() if len(hits) == len(kept)}
+    if vacias and len(vacias) < len(columns):
+        quedan = [i for i, c in enumerate(columns) if c not in vacias]
+        head = [head[i] for i in quedan]
+        body = [[fila[i] for i in quedan] for fila in body]
+
     tabla: dict = {"type": "table", "columns": head, "rows": body}
+    # El valor entero viaja al lado para el CSV: la pantalla recorta a seis cifras
+    # y el fichero que alguien analiza NO. Recortar en los dos seria perdida de
+    # informacion disfrazada de limpieza.
+    if any(e != b for e, b in zip(exactas, body)):
+        tabla["rows_exact"] = exactas
     if label:
         etq = _humano(label) if _parece_ruta(label) else label
         if etq:
@@ -1770,6 +1832,11 @@ def ordenar_para_leer(blocks: list[dict]) -> list[dict]:
     def banda(par):
         i, b = par
         t = b.get("type") if isinstance(b, dict) else "text"
+        # La cabecera de informe va la PRIMERA. No es un bloque mas: es lo que
+        # alguien lee para saber si el resto le interesa, y enterrarla entre
+        # tablas es lo que convierte un resultado bueno en una pared.
+        if isinstance(b, dict) and str(b.get("path") or "").startswith("__informe__"):
+            return (-1, i)
         base = BANDA_DE_LECTURA.get(t, 4)
         if base >= 4 and _limita(b):
             base = BANDA_ADVERTENCIA          # una limitacion se lee con el resultado, no 15 bloques despues
@@ -1806,6 +1873,9 @@ def card(payload: Any, tool: str | None = None, meta: dict | None = None) -> dic
         # one kind is what let a pipeline carrying `mol_3d` be drawn as an ADMET card with no structure in it.
         # El sobre universal de BioQL va PRIMERO: es lo que el propio motor decidio enseñar de esta corrida,
         # y trae la estructura y los graficos dentro. Lo demas de esta cadena rellena lo que el sobre no cubre.
+        # LA PRIMERA: que es, que dice, sobre que se apoya y que NO es. Un
+        # investigador abre el resultado y necesita eso antes que veinte tablas.
+        blocks += cards_informe.informe_blocks(payload, consumed)
         blocks += cards_viz.viz_blocks(payload, consumed)
         blocks += cards_admet.admet_blocks(payload, consumed)
         # Antes de `cards_gaps`: si no, reclama `per_molecule_outcome_model` y
