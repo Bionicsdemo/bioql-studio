@@ -4004,6 +4004,18 @@ async function boot() {
     // The work pages are NOT redrawn on the tick: each one holds results a person recovered by hand, and a
     // six-second redraw would throw them away while they were being read.
     if (["findings", "ledger", "usage", "board"].includes(SECTIONS[view].kind)) await draw();
+    // El contador de hallazgos se recalcula SIEMPRE, se este donde se este.
+    //
+    // Vive en la barra lateral, a la vista todo el rato, y antes solo se volvia a
+    // medir si estabas DENTRO de esa pagina. Quien trabajaba en el chat se quedaba
+    // con el numero del arranque para siempre: el 2026-11-30 decia "1 of 96 need a
+    // look" mientras el registro ya traia 0 marcadas de 100 --el unico en rojo se
+    // habia quedado fuera de la ventana de cien filas-- y la unica forma de
+    // enterarse era abrir la pagina.
+    //
+    // Un numero en pantalla que deja de preguntarse es una afirmacion, no una
+    // lectura. Y este dice cuantos problemas hay.
+    else if (SECTIONS[view].kind !== "findings") await drawFindings(document.createElement("div"));
   }, 6000);
 }
 
