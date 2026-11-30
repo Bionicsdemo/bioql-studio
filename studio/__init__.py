@@ -7,6 +7,7 @@ BioQL's own services.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import sys
@@ -78,6 +79,13 @@ def home() -> Path:
 LOCAL_BIOQL = "http://127.0.0.1:5035"
 SERVER_FILE = "server.json"      # the address and the user name; never the password
 SECRET_FILE = "server.secret"    # the password, 0600, read here and nowhere else
+# La clave de la API de BioQL. NO es la contrasena de nginx: son dos puertas distintas y seguidas. nginx deja
+# pasar la peticion, y DESPUES BioQL mira `X-API-Key` y decide si contesta. Desde que las claves se guardan
+# hasheadas (BioQL b79fe25, 2026-11-28) la segunda puerta esta cerrada, asi que Studio cruzaba la primera y
+# chocaba con la segunda: `backend_health` contestaba 200 y TODO lo que calcula o dibuja contestaba
+#   401 {"error":"Authentication required","hint":"Provide X-API-Key header or Authorization: Bearer <key>"}
+# La ventana se veia conectada y en verde, y no podia correr nada. Medido el 2026-11-29 contra bioql.bio.
+APIKEY_FILE = "bioql.key"        # la clave de BioQL, 0600, leida aqui y en ningun otro sitio
 
 
 def bioql_url() -> str:
@@ -91,7 +99,7 @@ def connection_signature() -> tuple:
     llamada. No lleva el secreto dentro: solo su tamano y su fecha.
     """
     out: list = []
-    for name in (SERVER_FILE, SECRET_FILE):
+    for name in (SERVER_FILE, SECRET_FILE, APIKEY_FILE):
         try:
             st = (home() / name).stat()
             out.append((name, st.st_mtime_ns, st.st_size))
@@ -145,6 +153,53 @@ def resolve_server() -> tuple[str, str | None, str | None]:
     return url, f"Basic {token}", None
 
 
+def resolve_api_key() -> tuple[str | None, str | None]:
+    """(la clave de BioQL o None, por que no se puede mandar o None).
+
+    No tenerla NO impide la llamada: las rutas publicas de BioQL (`backend_health`) contestan sin ella, y
+    negarse a llamar convertiria "no tengo clave" en "no hay servidor". Lo que si hace es que un 401 pueda
+    DECIR por que, en vez de dejar a quien mira adivinando entre una clave que falta, una caducada y un
+    backend caido, que son tres estados distintos.
+
+    Viaja con la misma regla que la contrasena: nunca en claro a un sitio que no sea https o esta Mac.
+    """
+    env = os.environ.get("BIOQL_API_KEY")
+    if env and env.strip():
+        return env.strip(), None
+    p = home() / APIKEY_FILE
+    if not p.exists():
+        return None, None
+    try:
+        key = p.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None, f"{APIKEY_FILE} cannot be read"
+    if not key:
+        return None, f"{APIKEY_FILE} is empty"
+    mode = os.stat(p).st_mode & 0o777
+    if mode & 0o077:
+        return None, f"{p} is readable by others (mode {mode:o}). Run: chmod 600 {p}"
+    parts = urlsplit(resolve_server()[0])
+    if parts.scheme != "https" and not _loopback(parts.hostname):
+        return None, "the API key would travel over plain HTTP to a server other than this Mac"
+    return key, None
+
+
+def api_key_fingerprint() -> str:
+    """Ocho caracteres de su sha256: dice CUAL clave hay guardada sin ensenar ninguna parte de ella."""
+    key, _ = resolve_api_key()
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:8] if key else ""
+
+
+def save_api_key(key: str) -> None:
+    """Guarda la clave, 0600 desde el primer byte. Una cadena vacia la BORRA, que es como se quita."""
+    key = (key or "").strip()
+    p = home() / APIKEY_FILE
+    if not key:
+        p.unlink(missing_ok=True)
+        return
+    write_private(p, key)
+
+
 def describe_server() -> dict:
     """What the window may show about the connection. The password is never in it."""
     url, auth, problem = resolve_server()
@@ -153,7 +208,10 @@ def describe_server() -> dict:
         user = str(json.loads((home() / SERVER_FILE).read_text(encoding="utf-8")).get("user") or "")
     except (OSError, ValueError, AttributeError):
         pass
-    return {"url": url, "user": user, "secured": auth is not None, "problem": problem, "local": url == LOCAL_BIOQL}
+    key, key_problem = resolve_api_key()
+    # La clave NUNCA sale de aqui. Sale SI la hay, y cual es por su huella, que no se puede deshacer.
+    return {"url": url, "user": user, "secured": auth is not None, "problem": problem, "local": url == LOCAL_BIOQL,
+            "api_key": bool(key), "api_key_fingerprint": api_key_fingerprint(), "api_key_problem": key_problem}
 
 
 def save_server(url: str, user: str, password: str | None) -> None:
@@ -178,7 +236,7 @@ def save_server(url: str, user: str, password: str | None) -> None:
 
 def clear_server() -> None:
     """Back to this Mac's own BioQL. Removes both files."""
-    for name in (SERVER_FILE, SECRET_FILE):
+    for name in (SERVER_FILE, SECRET_FILE, APIKEY_FILE):
         try:
             (home() / name).unlink()
         except FileNotFoundError:

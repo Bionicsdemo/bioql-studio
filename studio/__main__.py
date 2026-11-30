@@ -12,6 +12,7 @@
   python -m studio release check                 ask the channel what it publishes, and verify the signature
   python -m studio connect [--remove|--status]   plug BioQL into every Claude on this Mac, over MCP
   python -m studio refresh                       backfill what BioQL says about each entry, from its registry
+  python -m studio key [--show|--remove]         save BioQL's API key (typed, never echoed), or say which one is saved
   python -m studio advanced [--on|--off]         put Settings in the app's menu, or take it out (hides; locks nothing)
 """
 from __future__ import annotations
@@ -37,6 +38,9 @@ def main(argv: list[str] | None = None) -> int:
     g = sub.add_parser("guard"); g.add_argument("action", choices=("snapshot", "check")); g.add_argument("name")
     lg = sub.add_parser("ledger"); lg.add_argument("action", choices=("verify",))
     sub.add_parser("mcp")
+    k = sub.add_parser("key")
+    k.add_argument("--show", action="store_true", help="say whether a key is saved, and which, by its fingerprint")
+    k.add_argument("--remove", action="store_true", help="forget the saved key")
     r = sub.add_parser("release"); r.add_argument("action", choices=("key", "sign", "check"))
     r.add_argument("dmg", nargs="?"); r.add_argument("--version")
     cn = sub.add_parser("connect")
@@ -111,6 +115,35 @@ def main(argv: list[str] | None = None) -> int:
         res = rel.latest(VERSION)
         print(json.dumps(res.as_dict(), indent=1, default=str))
         return 0 if res.resolved or res.absent else 2
+
+    if ns.cmd == "key":
+        # La clave se TECLEA y no se ensena: no entra en el historial del shell, no sale por pantalla y no
+        # queda en ninguna transcripcion. Lo unico que se imprime de ella es su huella.
+        import getpass
+
+        from . import api_key_fingerprint, describe_server, save_api_key
+        if ns.remove:
+            save_api_key("")
+            print("the saved BioQL API key is gone")
+            return 0
+        if not ns.show:
+            try:
+                nueva = getpass.getpass("BioQL API key (it will not be shown): ")
+            except (EOFError, KeyboardInterrupt):
+                print("nothing saved")
+                return 1
+            if not nueva.strip():
+                print("nothing typed, nothing saved")
+                return 1
+            save_api_key(nueva)
+        d = describe_server()
+        if d.get("api_key"):
+            print(f"a BioQL API key is saved for {d['url']} (sha256 {api_key_fingerprint()})")
+        else:
+            print(f"no BioQL API key is saved for {d['url']}")
+        if d.get("api_key_problem"):
+            print(f"  and it will not be sent: {d['api_key_problem']}")
+        return 0
 
     if ns.cmd == "mcp":
         from .mcp_server import main as serve

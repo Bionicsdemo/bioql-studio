@@ -19,6 +19,7 @@ Rules held here, in code:
 from __future__ import annotations
 
 import http.client
+import hashlib
 import json
 import re
 import time
@@ -27,7 +28,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
-from . import NAME, VERSION, connection_signature, resolve_server
+from . import NAME, VERSION, connection_signature, resolve_api_key, resolve_server
 from . import allowlist as al
 from . import ledger
 from . import stages
@@ -187,9 +188,11 @@ class Adapter:
         self._fijada = bool(base)      # una direccion dada por el llamador es suya: no se relee nunca
         if base:
             self._base, self._auth, self._problem = base.rstrip("/"), None, None
+            self._key, self._key_problem = None, None
             self._firma = None
         else:
             self._base, self._auth, self._problem = resolve_server()
+            self._key, self._key_problem = resolve_api_key()
             self._firma = connection_signature()
         self.entries = entries if entries is not None else al.load()
         self.open = (opener or _opener()).open
@@ -217,6 +220,7 @@ class Adapter:
         if firma == self._firma:
             return
         self._base, self._auth, self._problem = resolve_server()
+        self._key, self._key_problem = resolve_api_key()
         self._firma = firma
 
     # ------------------------------------------------------------------ what may be called
@@ -387,6 +391,9 @@ class Adapter:
                    "User-Agent": f"{NAME}/{VERSION}"}
         if self._auth:
             headers["Authorization"] = self._auth
+        # La segunda puerta. nginx deja pasar la peticion con `Authorization`; BioQL decide con esta.
+        if self._key:
+            headers["X-API-Key"] = self._key
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
             with self.open(req, timeout=timeout) as r:
@@ -397,7 +404,20 @@ class Adapter:
             text = (err.read(2000) or b"").decode("utf-8", "replace")
             if status == 404 and absent_on_404:
                 return absent(SOURCE, f"404 at {urllib.parse.urlsplit(url).path}", http=status), status
-            return unresolvable(SOURCE, f"HTTP {status}: {text[:300]}", http=status), status
+            # Un 401 tiene tres causas que se parecen en pantalla y no se arreglan igual: no hay clave, la que
+            # hay no se puede mandar, o la que se mando no vale. Decir cual es la diferencia entre "arreglalo"
+            # y "adivina".
+            if status == 401:
+                if self._key_problem:
+                    text = f"{text[:200]} — Studio has a BioQL API key and will not send it: {self._key_problem}"
+                elif not self._key:
+                    text = (f"{text[:200]} — Studio has NO BioQL API key saved. "
+                            f"Save one with: python3 -m studio key")
+                else:
+                    text = (f"{text[:200]} — Studio DID send its API key "
+                            f"(sha256 {hashlib.sha256(self._key.encode()).hexdigest()[:8]}), and BioQL refused "
+                            f"it: it is wrong, revoked, or for another server")
+            return unresolvable(SOURCE, f"HTTP {status}: {text[:400]}", http=status), status
         except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as err:
             # IncompleteRead and the rest of HTTPException are NOT OSError, so a body cut short — plausible on
             # BioQL's streamed keepalive — escaped as a bare exception instead of becoming UNRESOLVABLE. A caller
