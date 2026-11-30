@@ -57,6 +57,10 @@ CASTELLANO = re.compile(
     r"ningun|ninguna|aqui|pero|cuando|donde|porque|esta|estan|sus|tiene|hace|puede|debe|dice|"
     r"fue|hasta|desde|entre|dibujo?s?|dibujar|dibujados?|fichero|ficheros|tarjeta|tarjetas|"
     r"corrida|ventana|hueco|huecos|etapa|etapas|afinidad|acoplamiento|fiable|plegado|interfaz|"
+    # Cuatro que se colaron hasta el 2026-11-29 porque no estaban en esta lista y no llevan
+    # tilde: dos botones del visor 3D ('Superficie', 'Bolsillo') y dos estados de boton
+    # ('abriendo…', 'trazando…'). Un guardia solo ve lo que se le ha dicho que mire.
+    r"superficie|bolsillo|abriendo|trazando|estructura|grafico|graficos|"
     r"motivos|fotograma|fotogramas|esqueleto|bucles|linea|lineas|escala|orbita|pelicula|"
     r"residuo|residuos|cobertura|objetivo|empirica|veredicto|brazo|brazos|calibrar|calibrado|"
     r"ausencia|motivo|razon|valor|valores|vacio|vacios|rama|ramas|raiz|campo|campos|umbral|"

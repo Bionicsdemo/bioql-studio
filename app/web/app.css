@@ -606,3 +606,75 @@ body[data-ring=alarm] .ring{border-color:var(--red);animation:breathe 1.3s ease-
 .absent-items{display:flex;flex-wrap:wrap;gap:4px 8px;margin:5px 0 2px}
 .absent-item{font-size:11px;color:var(--label-2);padding:1px 6px;border:1px solid var(--line);
              border-radius:3px;white-space:nowrap}
+
+/* ------------------------------------------------------------------ Open Cards: el tablero
+   Una tarjeta del chat es una lectura y vive en una columna estrecha, que es lo correcto para leer. Un panel
+   abierto es para TRABAJAR, y trabajar es comparar: por eso la pagina pierde aqui su ancho de 860 px —el de
+   un texto— y el tablero ocupa la ventana. Con dos columnas, dos candidatos caben uno al lado del otro. */
+body[data-view=desk] #pageBody{max-width:none}
+body[data-view=desk] #pageLead{max-width:860px;margin-left:0}
+.board-bar{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin:0 0 12px}
+.board-bar .seg button{min-width:28px;font-variant-numeric:tabular-nums}
+.board{display:grid;gap:12px;align-items:start}
+.board[data-cols="1"]{grid-template-columns:minmax(0,1fr)}
+.board[data-cols="2"]{grid-template-columns:repeat(2,minmax(0,1fr))}
+.board[data-cols="3"]{grid-template-columns:repeat(3,minmax(0,1fr))}
+/* Una tarjeta que importa se queda con el ancho entero sin tocar las columnas de las demas. */
+.pan.wide{grid-column:1/-1}
+@media (max-width:1100px){.board[data-cols="3"]{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:780px){.board[data-cols="2"],.board[data-cols="3"]{grid-template-columns:minmax(0,1fr)}}
+
+.pan{min-width:0;background:var(--cell);border-radius:14px;overflow:hidden;
+     box-shadow:0 0 0 .5px var(--sep),var(--shadow-1)}
+.pan-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 12px;
+       box-shadow:0 .5px 0 var(--sep);background:var(--fill-3)}
+.pan-t{font-size:13px;font-weight:600;letter-spacing:-.01em;min-width:0;overflow:hidden;text-overflow:ellipsis;
+       white-space:nowrap;max-width:46ch}
+.pan-a{display:flex;gap:2px;margin-left:auto;flex:none}
+.pan-a .tool{height:24px;padding:0 8px;font-size:12px}
+.pan-a .tool.on{background:var(--fill);color:var(--label)}
+.pan-b{padding:10px 12px 12px}
+.pan.fold .pan-b{display:none}
+
+/* Las secciones de una tarjeta abierta. Lo que antes era un scroll plano de doscientos campos ahora se elige:
+   el numero de la pestana dice cuanto hay dentro ANTES de abrirla, que es lo que faltaba cuando un boton decia
+   solo "200 more". La seccion se dibuja la primera vez que se abre y se queda drawn. */
+.ftabs{display:flex;gap:2px;flex-wrap:wrap;margin:0 0 10px;padding-bottom:7px;box-shadow:0 .5px 0 var(--sep)}
+.ftab{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:13px;
+      font-size:12.5px;color:var(--label-2);background:transparent;border:0;cursor:pointer}
+.ftab:hover{background:var(--fill-2);color:var(--label)}
+.ftab.on{background:var(--accent);color:var(--on-accent)}
+.ftab-n{font-style:normal;font-size:11px;font-variant-numeric:tabular-nums;opacity:.72}
+.fpane>.chart:first-child,.fpane>.blk-h:first-child{margin-top:0}
+
+/* El filtro: sobre lo que ya esta dibujado, sin pedir nada a nadie. */
+.fbar{display:flex;align-items:center;gap:8px;margin:0 0 9px}
+.fbar-in{flex:1 1 180px;min-width:0;height:27px;padding:0 10px;border-radius:8px;font:inherit;font-size:12.5px;
+         color:var(--label);background:var(--bg);border:.5px solid var(--sep)}
+.fbar-in::placeholder{color:var(--label-3)}
+.fbar-n{font-size:11.5px;color:var(--label-3);font-variant-numeric:tabular-nums;flex:none}
+.fout{display:none!important}
+
+/* La tabla que se ordena. La cabecera se queda pegada arriba: ordenar una tabla de doscientas filas y perder
+   de vista por que columna se ordeno es la mitad del trabajo tirada. */
+.tbl{margin:8px 0;min-width:0}
+.tbl .blk-h{display:flex;align-items:center;gap:8px}
+.blk-acts{display:flex;align-items:center;gap:6px;margin-left:auto}
+.blk-acts .tool{height:22px;padding:0 8px;font-size:11.5px}
+.card-body .tbl{max-height:none}
+.card-body .tbl .grid{max-height:360px}
+.pan-b .tbl{max-height:70vh;overflow:auto;border-radius:8px}
+.pan-b .tbl .grid{display:table;max-height:none;overflow:visible}
+.pan-b .tbl th{position:sticky;top:0;z-index:1;background:var(--cell)}
+.grid th.num,.grid td.num{text-align:right}
+.th-sort{display:inline-flex;align-items:center;gap:4px;padding:0;border:0;background:transparent;cursor:pointer;
+         font:inherit;font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--label-3)}
+.th-sort:hover{color:var(--label)}
+.th-a{font-size:10px;width:8px;color:var(--accent)}
+
+/* La lupa. Un SVG de RDKit a 120 px de alto no es una estructura, es una mancha. */
+.zoomy{cursor:zoom-in}
+.sheet.sheet-zoom{width:min(1100px,96vw);max-height:92vh}
+.zoom-img{width:100%;height:auto;border-radius:10px;background:#fff;display:block}
+.card-open{margin-left:auto;flex:none}
+.facts-scope{min-width:0}

@@ -150,6 +150,10 @@ const SECTIONS = {
   sar:      { group: "Work", label: "SAR", icon: "tube", kind: "sar",
               lead: "Matched pairs, R-groups and activity cliffs over the molecules in those results. BioQL never " +
                     "declared these routes' parameters, so what it refuses is shown in its own words." },
+  desk:     { group: "Work", label: "Open Cards", icon: "panes", kind: "desk",
+              lead: "Cards you opened, side by side. Each one carries everything its run returned \u2014 every " +
+                    "field, every row, its charts and structures, and the raw answer underneath \u2014 so two " +
+                    "of them can be read against each other instead of one after the other." },
   cands:    { group: "Work", label: "Drug Candidates", icon: "flask", kind: "cands",
               lead: "Every candidate BioQL named in a recovered result, with the numbers it stated beside it. " +
                     "Nothing here is scored by Studio." },
@@ -187,7 +191,7 @@ const GROUPS = ["Iris", "Work", "Record"];
 // cuarto. Quien busca un farmaco abre la app por los CANDIDATOS; los trabajos son como llegaron, y se miran
 // cuando algo falla. Un menu es una afirmacion sobre que importa.
 const ORDER = ["chat", "chats",
-               "cands", "results", "sar", "board", "report", "jobs",
+               "desk", "cands", "results", "sar", "board", "report", "jobs",
                "findings", "ledger", "guard", "usage", "servers", "keys", "settings"];
 const rank = (k) => { const i = ORDER.indexOf(k); return i < 0 ? ORDER.length : i; };
 
@@ -542,7 +546,7 @@ function openResult(host, sid) {
     clear(host);
     if (!stateLine(host, body, sid)) return;
     if (body.card) {
-      host.appendChild(cardNode(body.card));
+      host.appendChild(cardNode(body.card, { raw: JSON.stringify(body.value), tool: "recovered " + sid }));
     } else {
       // The payload came back and the card did not. Showing the keys is not the result, and it does not pretend
       // to be: it says plainly that the card could not be built.
@@ -1715,7 +1719,7 @@ function loadMolstar() {
     const s = document.createElement("script");
     s.src = "/vendor/molstar.js";
     s.onload = () => (window.molstar ? ok(window.molstar) : bad(new Error("Mol* loaded and did not register")));
-    s.onerror = () => bad(new Error("no se pudo cargar /vendor/molstar.js"));
+    s.onerror = () => bad(new Error("/vendor/molstar.js could not be loaded"));
     document.head.appendChild(s);
   });
   return starLoading;
@@ -1728,7 +1732,7 @@ function load3Dmol() {
     const s = document.createElement("script");
     s.src = "/vendor/3Dmol-min.js";
     s.onload = () => (window.$3Dmol ? ok(window.$3Dmol) : bad(new Error("3Dmol loaded and did not register")));
-    s.onerror = () => bad(new Error("no se pudo cargar /vendor/3Dmol-min.js"));
+    s.onerror = () => bad(new Error("/vendor/3Dmol-min.js could not be loaded"));
     document.head.appendChild(s);
   });
   return molLoading;
@@ -1888,7 +1892,7 @@ function structureNode(b) {
   big.addEventListener("click", async () => {
     big.disabled = true;
     const was = big.textContent;
-    big.textContent = "abriendo…";
+    big.textContent = "opening…";
     try {
       const star = await loadMolstar();
       clear(stage);
@@ -1903,9 +1907,12 @@ function structureNode(b) {
         await v.loadStructureFromData(p.data, p.format === "cif" ? "mmcif" : p.format, false);
       }
       note.textContent = "Mol* · " + parts.map((p) => p.role + " " + p.format).join(" · ");
+      // Como se suelta. Un panel cerrado con el visor dentro dejaba el contexto WebGL vivo, y el navegador
+      // tira el mas viejo pasados unos dieciseis: el panel numero cinco se quedaba en negro sin decir por que.
+      box._dispose = () => { try { v.dispose(); } catch (e) { /* ya estaba cerrado */ } };
       big.remove();
     } catch (e) {
-      note.textContent = "Mol* no pudo abrir: " + String((e && e.message) || e);
+      note.textContent = "Mol* could not open it: " + String((e && e.message) || e);
       big.disabled = false;
       big.textContent = was;
     }
@@ -1915,7 +1922,7 @@ function structureNode(b) {
     const part = parts.find((p) => p.role !== "ligand") || parts[0];
     ray.disabled = true;
     const was = ray.textContent;
-    ray.textContent = "trazando…";
+    ray.textContent = "rendering…";
     try {
       const got = await api("/api/render3d", { data: part.data, format: part.format, style: "cartoon" });
       const r = got.body;
@@ -1923,7 +1930,7 @@ function structureNode(b) {
         const f = el("figure", "shot-fig");
         const img = el("img", "shot");
         img.src = pngSrc(r.value.png_base64);
-        img.alt = "estructura trazada con PyMOL";
+        img.alt = "structure rendered with PyMOL";
         f.appendChild(img);
         f.appendChild(el("figcaption", "fine",
           `PyMOL ${r.value.pymol || "?"} · ${part.format} · ${r.value.seconds}s · ${r.value.width}x${r.value.height}`));
@@ -1950,7 +1957,7 @@ function structureNode(b) {
     const lig = parts.find((p) => p !== rec && (p.role === "ligand" || p.role === "molecule"));
     film.disabled = true;
     const was = film.textContent;
-    film.textContent = "trazando…";
+    film.textContent = "rendering…";
     note.textContent = "PyMOL is rendering the frames (≈1 s each); the window stays live meanwhile.";
     try {
       const got = await api("/api/dockfilm", {
@@ -1993,6 +2000,7 @@ function structureNode(b) {
     let viewer;
     try {
       viewer = $.createViewer(stage, { backgroundColor: "white", antialias: true });
+      box._dispose = () => { try { viewer.clear(); } catch (e) { /* ya estaba cerrado */ } };
       parts.forEach((p) => {
         viewer.addModel(String(p.data), p.format);
       });
@@ -2035,7 +2043,7 @@ function structureNode(b) {
       };
       poner("Cartoon", () => { viewer.zoomTo(); }).classList.add("on");
       if (prot >= 0) {
-        poner("Superficie", () => {
+        poner("Surface", () => {
           viewer.addSurface($.SurfaceType.VDW, { opacity: 0.72, color: "white" }, { model: prot });
           viewer.zoomTo();
         });
@@ -2043,7 +2051,7 @@ function structureNode(b) {
       if (prot >= 0 && lig >= 0 && parts.length > 1) {
         // El bolsillo: sólo los residuos que tocan al ligando, y la cámara encima. Es la vista que contesta la
         // pregunta de si entra o no — y la que :3000 no tiene.
-        poner("Bolsillo", () => {
+        poner("Pocket", () => {
           // El bolsillo se calcula AQUI, con las coordenadas que el propio visor devuelve.
           //
           // 3Dmol tiene un selector `within` para esto y en esta version devuelve CERO atomos: medido contra un
@@ -2117,6 +2125,17 @@ function structureNode(b) {
 }
 
 // ---- charts, in plain SVG -------------------------------------------------
+/** El valor exacto al pasar el raton. Un `<title>` dentro de la forma es el tooltip NATIVO del SVG: no hace
+ *  falta JS que siga el puntero ni un `style` en linea (que la CSP de esta ventana prohibe), y un lector de
+ *  pantalla lo lee. Lo que se dice es el valor sin redondear y, cuando la hay, la ruta de donde sale. */
+function svgTip(shape, words) {
+  if (!words) return shape;
+  const t = document.createElementNS("http://www.w3.org/2000/svg", "title");
+  t.textContent = String(words);
+  shape.appendChild(t);
+  return shape;
+}
+
 function svgEl(tag, attrs) {
   const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
   Object.keys(attrs || {}).forEach((k) => n.setAttribute(k, String(attrs[k])));
@@ -2173,7 +2192,9 @@ function seriesNode(b) {
   const d = pts.map((p, i) => (i ? "L" : "M") + sx(p[0]).toFixed(1) + " " + sy(p[1]).toFixed(1)).join(" ");
   const path = svgEl("path", { class: "ch-line", d: d, fill: "none" });
   svg.appendChild(path);
-  pts.slice(0, 200).forEach((p) => svg.appendChild(svgEl("circle", { class: "ch-dot", cx: sx(p[0]), cy: sy(p[1]), r: 2.5 })));
+  pts.slice(0, 200).forEach((p) => svg.appendChild(svgTip(
+    svgEl("circle", { class: "ch-dot", cx: sx(p[0]), cy: sy(p[1]), r: 2.5 }),
+    (b.x_label || "x") + " " + p[0] + " \u00b7 " + (b.y_label || "y") + " " + p[1])));
   box.appendChild(svg);
   // El trazo se dibuja solo; `prefers-reduced-motion` lo apaga en app.css.
   const len = path.getTotalLength ? path.getTotalLength() : 0;
@@ -2204,15 +2225,15 @@ function galleryNode(b) {
       // `data:` en un <img>: el SVG es una imagen y no puede ejecutar nada. Nunca innerHTML.
       const img = el("img", "gal-img");
       img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(it.svg);
-      img.alt = "estructura de " + (it.label || "the molecule");
+      img.alt = "structure of " + (it.label || "the molecule");
       img.loading = "lazy";
-      slot.appendChild(img);
+      slot.appendChild(zoomable(img, it.label || "the molecule"));
     } else if (it.png_base64) {
       const img = el("img", "gal-img");
       img.src = pngSrc(it.png_base64);
-      img.alt = "estructura de " + (it.label || "the molecule");
+      img.alt = "structure of " + (it.label || "the molecule");
       img.loading = "lazy";
-      slot.appendChild(img);
+      slot.appendChild(zoomable(img, it.label || "the molecule"));
     } else if (it.smiles) {
       // Sin dibujo en the result: se le pide a BioQL desde el SMILES, igual que en cualquier otro sitio.
       slot.appendChild(depictionNode(it.smiles));
@@ -2281,9 +2302,9 @@ function depictionNode(smiles) {
     if (got && got.svg) {
       const img = el("img", "depict-img");
       img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(got.svg);
-      img.alt = "estructura de " + smiles;
+      img.alt = "structure of " + smiles;
       img.loading = "lazy";
-      slot.appendChild(img);
+      slot.appendChild(zoomable(img, smiles));
       return;
     }
     // Sin dibujo: se dice por qué y se queda la cadena, que es el dato que BioQL sí dio.
@@ -2438,7 +2459,7 @@ function barsNode(rows, title) {
   const num = all.slice(0, MAX_BARS);
   const box = el("div", "chart");
   box.appendChild(el("div", "chart-title",
-    title + (all.length > MAX_BARS ? ` · ${MAX_BARS} de ${all.length}` : "")));
+    title + (all.length > MAX_BARS ? ` · ${MAX_BARS} of ${all.length}` : "")));
   const W = 560, rowH = 22, L = 190, R = 60;
   const H = num.length * rowH + 10;
   const hi = Math.max(...num.map((r) => Math.abs(r.value))) || 1;
@@ -2449,7 +2470,11 @@ function barsNode(rows, title) {
     const lab = svgEl("text", { class: "ch-tick", x: L - 8, y: y + 11, "text-anchor": "end" });
     lab.textContent = factKey(r.label).key.slice(0, 30);
     svg.appendChild(lab);
-    svg.appendChild(svgEl("rect", { class: "ch-bar" + (r.value < 0 ? " neg" : ""), x: L, y: y, width: Math.max(1, w), height: rowH - 8, rx: 2 }));
+    // La etiqueta se corta a 30 caracteres para que quepa; el nombre entero, el valor sin redondear y la ruta
+    // exacta estan aqui, que es donde se mira cuando el nombre cortado no basta.
+    svg.appendChild(svgTip(
+      svgEl("rect", { class: "ch-bar" + (r.value < 0 ? " neg" : ""), x: L, y: y, width: Math.max(1, w), height: rowH - 8, rx: 2 }),
+      r.label + ": " + r.value + (r.unit ? " " + r.unit : "") + (r.path ? "  (" + r.path + ")" : "")));
     const v = svgEl("text", { class: "ch-tick", x: L + w + 6, y: y + 11 });
     v.textContent = fmtNum(r.value) + (r.unit ? " " + r.unit : "");
     svg.appendChild(v);
@@ -2545,11 +2570,14 @@ function factKey(label) {
 
 // Lo que no entra en la primera lectura. `hidden` son nodos ya drawn y ocultos: se enseñan sin volver a
 // pedir nada, y el boton dice cuantos son antes de abrirlos.
-function moreToggle(host, hidden, words) {
+function moreToggle(host, hidden, words, abierto) {
   if (!hidden.length) return;
-  const b = el("button", "more", words);
+  const b = el("button", "more", abierto ? "show less" : words);
   b.type = "button";
-  let open = false;
+  // En el panel abierto se entra con todo a la vista: el boton sigue ahi para plegarlo, pero el estado
+  // de partida es ver, no esconder.
+  let open = !!abierto;
+  hidden.forEach((n) => { n.hidden = !open; });
   b.addEventListener("click", () => {
     open = !open;
     hidden.forEach((n) => { n.hidden = !open; });
@@ -2601,31 +2629,187 @@ function cellWords(c) {
 const FACTS_SHOWN = 8;     // una lectura, no un volcado
 const ROWS_SHOWN = 8;      // lo mismo para una tabla
 
-function cardNode(card) {
-  // A fan-out: several independent calls that ran AT THE SAME TIME. One card each, under a head that counts the
-  // states — merging them into one card would lose which answer came from which call.
-  if (card.kind === "group") {
-    const wrap = el("div", "group-card");
-    const head = el("div", "group-head");
-    head.appendChild(el("h3", "card-title", card.title || "run together"));
-    Object.keys(card.counts || {}).forEach((s) => head.appendChild(chip(s.toLowerCase() + " " + card.counts[s],
-                                                                       s.toLowerCase())));
-    head.appendChild(el("span", "hash", "group " + String(card.group || "").slice(0, 8)));
-    if (card.subtitle) head.appendChild(el("p", "card-sub", card.subtitle));
-    wrap.appendChild(head);
-    (card.cards || []).forEach((c) => { if (c) wrap.appendChild(cardNode(c)); });
-    return wrap;
-  }
-  const box = el("div", "card" + (card.verdict === "contradicted" ? " contradicted" : ""));
-  const head = el("div", "card-head");
-  head.appendChild(el("h3", "card-title", card.title || card.kind || "result"));
-  if (card.verdict) head.appendChild(chip(card.verdict, card.verdict));
-  (card.findings || []).slice(0, 4).forEach((f) => head.appendChild(chip(f.code, "contradicted")));
-  if (card.subtitle) head.appendChild(el("p", "card-sub", card.subtitle));
-  box.appendChild(head);
+// ------------------------------------------------------------------ lo que hace que una tarjeta se pueda TRABAJAR
+//
+// Nada de aqui pide un solo dato a nadie: filtrar, ordenar, descargar y ampliar se hacen sobre los nodos que ya
+// estan drawn. Importa porque cada peticion a BioQL es una linea del registro firmado, y mirar lo que ya llego
+// no deberia escribir ninguna.
 
-  const body = el("div", "card-body");
-  (card.blocks || []).forEach((b) => {
+/** Una caja de filtro sobre los nodos ya drawn dentro de `scope`. */
+function filterBar(scope, sel, words) {
+  const wrap = el("div", "fbar");
+  const inp = el("input", "fbar-in");
+  inp.type = "search";
+  inp.placeholder = words;
+  inp.spellcheck = false;
+  inp.setAttribute("aria-label", words);
+  const count = el("span", "fbar-n", "");
+  const run = () => {
+    const q = inp.value.trim().toLowerCase();
+    const all = scope.querySelectorAll(sel);
+    let seen = 0;
+    all.forEach((n) => {
+      // La ruta exacta vive en `title`, y es justo por donde un revisor busca: `result.toxicology.*`
+      // no aparece en la etiqueta legible de ningun campo.
+      const hay = (n.textContent + " " + (n.getAttribute("title") || "")).toLowerCase();
+      const ok = !q || hay.indexOf(q) >= 0;
+      n.classList.toggle("fout", !ok);
+      if (ok) seen += 1;
+    });
+    count.textContent = q ? seen + " of " + all.length : "";
+  };
+  inp.addEventListener("input", run);
+  wrap.appendChild(inp);
+  wrap.appendChild(count);
+  return wrap;
+}
+
+/** Descargar lo que se esta mirando. Un Blob del mismo origen: no sale a la red y no pasa por BioQL. */
+function downloadBtn(words, name, type, make) {
+  const b = el("button", "tool", words);
+  b.type = "button";
+  b.addEventListener("click", () => {
+    try {
+      const url = URL.createObjectURL(new Blob([make()], { type: type }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } catch (e) {
+      toast("this browser refused the download: " + ((e && e.message) || e));
+    }
+  });
+  return b;
+}
+
+function toCsv(cols, rows) {
+  const q = (v) => {
+    const s = v === null || v === undefined ? "" : String(v);
+    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  return [(cols || []).map(q).join(",")].concat((rows || []).map((r) => (r || []).map(q).join(","))).join("\n");
+}
+
+/** La imagen a tamano completo, sobre el modal que ya existia en la ventana y que no usaba nadie. */
+function zoomOpen(src, alt) {
+  const m = $("modal"), sh = $("sheet");
+  clear(sh);
+  sh.classList.add("sheet-zoom");
+  const img = el("img", "zoom-img");
+  img.src = src;
+  img.alt = alt || "";
+  sh.appendChild(img);
+  const acts = el("div", "acts");
+  const x = el("button", "btn", "Close");
+  x.type = "button";
+  x.addEventListener("click", () => { m.hidden = true; sh.classList.remove("sheet-zoom"); });
+  acts.appendChild(x);
+  sh.appendChild(acts);
+  m.hidden = false;
+}
+
+/** Un dibujo que se puede mirar de cerca. Un SVG de RDKit a 120 px de alto no es una estructura, es una mancha. */
+function zoomable(img, alt) {
+  img.classList.add("zoomy");
+  img.addEventListener("click", () => zoomOpen(img.src, alt || img.alt));
+  img.title = "click to enlarge";
+  return img;
+}
+
+const NUMERIC = /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/;
+
+/** Una tabla que se lee de verdad: se ordena por cualquier columna, se filtra, trae TODAS sus filas y se
+ *  descarga. Antes se cortaba en la fila 60 —y no oculta: cortada—, asi que de una tabla de 200 filas que
+ *  BioQL habia entregado completa, 140 no estaban en ninguna parte de la ventana. */
+function tableBlock(b, host, full) {
+  const cols = b.columns || [];
+  const rows = b.rows || [];
+  const scope = el("div", "tbl");
+  if (b.label || full) {
+    const h = el("div", "blk-h", b.label || "table");
+    if (b.path) h.title = b.path;
+    if (full) {
+      const acts = el("span", "blk-acts");
+      acts.appendChild(downloadBtn("CSV", (b.label || "table").replace(/[^\w.-]+/g, "_") + ".csv",
+                                   "text/csv;charset=utf-8", () => toCsv(cols, rows)));
+      h.appendChild(acts);
+    }
+    scope.appendChild(h);
+  }
+  if (full && rows.length > 6) scope.appendChild(filterBar(scope, "tbody tr", "Filter " + rows.length + " rows"));
+
+  const t = el("table", "grid");
+  const thead = el("thead"), hr = el("tr");
+  const tbody = el("tbody");
+  // Que columnas son numericas se MIDE sobre las filas, no se supone por el nombre: asi una columna
+  // llamada `score` que trae texto no se ordena como si fuesen numeros.
+  const num = cols.map((c, i) => rows.length > 0 && rows.every((r) => {
+    const v = r && r[i];
+    return v === null || v === undefined || v === "" || NUMERIC.test(String(v).trim());
+  }));
+  cols.forEach((c, i) => {
+    const th = el("th", num[i] ? "num" : null);
+    if (!full) { th.appendChild(txt(c)); hr.appendChild(th); return; }
+    const bt = el("button", "th-sort");
+    bt.type = "button";
+    bt.appendChild(el("span", "th-w", String(c)));
+    bt.appendChild(el("span", "th-a", ""));
+    let dir = 0;
+    bt.addEventListener("click", () => {
+      dir = dir === 1 ? -1 : 1;
+      thead.querySelectorAll(".th-a").forEach((n) => { n.textContent = ""; });
+      bt.querySelector(".th-a").textContent = dir === 1 ? "↑" : "↓";
+      const live = [...tbody.children];
+      live.sort((x, y) => {
+        const a = x.children[i] ? x.children[i].textContent.trim() : "";
+        const c2 = y.children[i] ? y.children[i].textContent.trim() : "";
+        // Una celda sin valor se queda SIEMPRE al final, suba o baje el orden: un hueco no es un cero
+        // ni el valor mas pequeno, y ordenarlo como tal es inventar un dato.
+        const va = a === "" || a === "—", vb = c2 === "" || c2 === "—";
+        if (va !== vb) return va ? 1 : -1;
+        if (num[i]) return (parseFloat(a) - parseFloat(c2)) * dir;
+        return a.localeCompare(c2) * dir;
+      });
+      live.forEach((n) => tbody.appendChild(n));
+    });
+    th.appendChild(bt);
+    hr.appendChild(th);
+  });
+  thead.appendChild(hr);
+  t.appendChild(thead);
+
+  const hidR = [];
+  rows.forEach((row, i) => {
+    const tr = el("tr");
+    (row || []).forEach((c, j) => {
+      const w = cellWords(c);
+      const td = el("td", num[j] ? "num" : null);
+      td.appendChild(txt(w === null || w === undefined ? "—" : w));
+      // El valor entero de una celda que llegaba colapsada a "N item(s)", al pasar el raton: plegar no es tirar.
+      if (typeof c === "string" && c !== w) td.title = c.length > 4000 ? c.slice(0, 4000) + "…" : c;
+      tr.appendChild(td);
+    });
+    if (i >= (full ? Infinity : ROWS_SHOWN)) { tr.hidden = true; hidR.push(tr); }
+    tbody.appendChild(tr);
+  });
+  t.appendChild(tbody);
+  scope.appendChild(t);
+  moreToggle(scope, hidR, hidR.length + " more row(s)");
+  host.appendChild(scope);
+}
+
+// Un bloque de la tarjeta, dibujado dentro del anfitrion que se le da.
+//
+// Antes este encadenado vivia dentro de `cardNode` y por eso la tarjeta solo se sabia dibujar de
+// UNA manera: compacta, con ocho hechos, ocho filas y 600 caracteres. `o.full` es la vista abierta
+// —sin topes, con filtro, con orden y con descarga—. Una sola funcion para las dos, porque dos
+// dibujos del mismo dato se separan en cuanto se arregla uno y no el otro.
+function blockNode(b, host, o) {
+  o = o || {};
+  const full = !!o.full;
+  const FSHOW = full ? Infinity : FACTS_SHOWN;
+  const RSHOW = full ? Infinity : ROWS_SHOWN;
     if (b.type === "headline") {
       // El numero que contesta la pregunta, arriba y grande.
       //
@@ -2645,9 +2829,18 @@ function cardNode(card) {
       const meta = [b.what, b.context, b.direction].filter(Boolean).join(" \u00b7 ");
       if (meta) hl.appendChild(el("div", "hl-m", meta));
       if (b.path) hl.title = b.path;
-      body.appendChild(hl);
+      host.appendChild(hl);
     } else if (b.type === "facts") {
       const rows = b.rows || [];
+      // En el panel abierto, 208 campos son una lista que se BUSCA, no que se recorre. El filtro va sobre su
+      // propia caja —para no tocar los demas bloques del panel— y mira tambien la ruta exacta de cada campo,
+      // que es por donde busca un revisor: `result.toxicology.*` no aparece en ninguna etiqueta legible.
+      const campos = el("div", "facts-scope");
+      host.appendChild(campos);
+      host = campos;
+      if (full && rows.length > 8) {
+        campos.appendChild(filterBar(campos, ".fact", "Filter " + rows.length + " fields"));
+      }
       // Medido en el docking real de 1M17: 208 hechos. Se dibujaban los 8 primeros y los 200
       // restantes iban detras de un "200 more measurement(s)" — y esos 8 eran `created_at`,
       // `job_id`, `box_size`, `exhaustiveness`: los PARAMETROS de la corrida, no lo medido.
@@ -2681,22 +2874,22 @@ function cardNode(card) {
       };
       // Pocas ramas no son una estructura que ayude: con una sola rama, agrupar solo anade un
       // titulo y un clic. Se agrupa cuando hay de verdad donde elegir.
-      const agrupar = grupos.size >= 2 && rows.length > FACTS_SHOWN;
+      const agrupar = grupos.size >= 2 && rows.length > FSHOW;
       if (!agrupar) {
         const g = el("div", "facts");
         const hid = [];
         rows.forEach((r, i) => {
           const f = dibujaHecho(r);
-          if (i >= FACTS_SHOWN) { f.hidden = true; hid.push(f); }
+          if (i >= FSHOW) { f.hidden = true; hid.push(f); }
           g.appendChild(f);
         });
-        body.appendChild(g);
-        moreToggle(body, hid, hid.length + " more measurement(s)");
+        host.appendChild(g);
+        moreToggle(host, hid, hid.length + " more measurement(s)");
       } else {
         if (sueltos.length) {
           const g = el("div", "facts");
           sueltos.forEach((r) => g.appendChild(dibujaHecho(r)));
-          body.appendChild(g);
+          host.appendChild(g);
         }
         grupos.forEach((suyas, rama) => {
           const caja = el("div", "fact-group");
@@ -2706,61 +2899,47 @@ function cardNode(card) {
           cab.appendChild(el("span", "nm", rama));
           cab.appendChild(el("em", "ct", String(suyas.length)));
           const g = el("div", "facts");
-          g.hidden = true;
+          // Plegadas en el chat, abiertas en el panel: ahi el sitio no es escaso y lo que se quiere es verlo todo.
+          g.hidden = !full;
           suyas.forEach((r) => g.appendChild(dibujaHecho(r, false)));
           cab.addEventListener("click", () => {
             g.hidden = !g.hidden;
             caja.classList.toggle("open", !g.hidden);
           });
+          caja.classList.toggle("open", full);
           caja.appendChild(cab);
           caja.appendChild(g);
-          body.appendChild(caja);
+          host.appendChild(caja);
         });
       }
       const bars = barsNode(rows.filter((r) => !r.absent), b.title || "measurements");
-      if (bars) body.appendChild(bars);
+      if (bars) host.appendChild(bars);
     } else if (b.type === "table") {
       // Sin titulo, tres tablas seguidas de columnas `sign / source / target` son indistinguibles.
-      if (b.label) {
-        const h = el("div", "blk-h", b.label);
-        if (b.path) h.title = b.path;
-        body.appendChild(h);
-      }
-      const t = el("table", "grid"), hr = el("tr");
-      (b.columns || []).forEach((c) => hr.appendChild(el("th", null, c)));
-      t.appendChild(hr);
-      const hidR = [];
-      (b.rows || []).slice(0, 60).forEach((row, i) => {
-        const tr = el("tr");
-        row.forEach((c) => { const w = cellWords(c); tr.appendChild(el("td", null, w === null || w === undefined ? "\u2014" : w)); });
-        if (i >= ROWS_SHOWN) { tr.hidden = true; hidR.push(tr); }
-        t.appendChild(tr);
-      });
-      body.appendChild(t);
-      moreToggle(body, hidR, hidR.length + " more row(s)");
+      tableBlock(b, host, full);
     } else if (b.type === "molecule2d") {
       if (b.png_base64) {
         const img = el("img", "shot");
         img.src = pngSrc(b.png_base64);
         img.alt = b.smiles || "molecule";
-        body.appendChild(img);
+        host.appendChild(zoomable(img, b.smiles || "molecule"));
       } else if (b.smiles) {
         // Antes aquí sólo se imprimía la cadena. Era honesto y era inútil: un químico lee una estructura, no un
         // SMILES, y la tabla de candidatos de BioQL existe precisamente porque nadie dibujaba una. Ahora se le
         // PIDE el dibujo a BioQL (`render_2d`, que es RDKit en esta Mac) y se enseña el suyo. Studio sigue sin
         // inventar una estructura: si BioQL no la dibuja, queda la cadena y el motivo.
-        body.appendChild(depictionNode(b.smiles));
+        host.appendChild(depictionNode(b.smiles));
       }
     } else if (b.type === "gallery") {
-      body.appendChild(galleryNode(b));
+      host.appendChild(galleryNode(b));
     } else if (b.type === "molecule3d") {
-      body.appendChild(structureNode(b));
+      host.appendChild(structureNode(b));
     } else if (b.type === "series") {
-      body.appendChild(seriesNode(b));
+      host.appendChild(seriesNode(b));
     } else if (b.type === "converge") {
-      body.appendChild(convergeNode(b));
+      host.appendChild(convergeNode(b));
     } else if (b.type === "radar") {
-      body.appendChild(radarNode(b));
+      host.appendChild(radarNode(b));
     } else if (b.type === "chart_image") {
       // El grafico que BioQL YA dibujo. Se muestra como lo hizo el motor: redibujarlo peor desde los numeros
       // seria la tarjeta prefiriendose a si misma antes que al motor.
@@ -2777,11 +2956,11 @@ function cardNode(card) {
       } else {
         img.src = pngSrc(b.png_base64);
       }
-      img.alt = b.title || "grafico";
+      img.alt = b.title || "chart";
       img.loading = "lazy";
-      f.appendChild(img);
+      f.appendChild(zoomable(img, b.title || "chart"));
       if (b.title) f.appendChild(el("figcaption", "fine", b.title));
-      body.appendChild(f);
+      host.appendChild(f);
     } else if (b.type === "status") {
       const s = el("div", "stat " + (b.tone || "plain"));
       s.appendChild(el("b", "stat-w", b.word));
@@ -2789,10 +2968,10 @@ function cardNode(card) {
         s.appendChild(chip(k.replace(/^n_/, "") + " " + b.counts[k], b.counts[k] ? "warn" : "neutral"));
       });
       s.appendChild(el("span", "fine", b.where));
-      body.appendChild(s);
-      (b.issues || []).forEach((i) => body.appendChild(el("p", "stat-i", i)));
+      host.appendChild(s);
+      (b.issues || []).forEach((i) => host.appendChild(el("p", "stat-i", i)));
       if (b.issues_total > (b.issues || []).length) {
-        body.appendChild(el("p", "fine", (b.issues_total - b.issues.length) + " more, not shown"));
+        host.appendChild(el("p", "fine", (b.issues_total - b.issues.length) + " more, not shown"));
       }
     } else if (b.type === "gates") {
       // Una puerta sin su razon pierde justo la mitad que dice lo que vale la afirmacion.
@@ -2804,7 +2983,7 @@ function cardNode(card) {
         row.appendChild(el("div", "gate-w", r.why || (r.open ? "no reason declared" : "no reason declared")));
         g.appendChild(row);
       });
-      body.appendChild(g);
+      host.appendChild(g);
     } else if (b.type === "absent") {
       // Un hueco con `gap: "entrada"` NO es un punto final: BioQL sabe calcularlo y le falta un dato, y dice
       // cuál. Se dibuja distinto del que no tiene modelo, porque uno se puede cerrar y el otro no.
@@ -2817,7 +2996,7 @@ function cardNode(card) {
         const f = el("span", "gap-fix", " \u00b7 missing: " + b.fix);
         p.appendChild(f);
       }
-      body.appendChild(p);
+      host.appendChild(p);
       // Diecinueve bloques diciendo "esto no estaba" ocupaban mas que the result, asi que ahora llegan
       // juntos en `items`. Se enseñan plegados: la informacion es la misma y el sitio que ocupa no.
       if (Array.isArray(b.items) && b.items.length) {
@@ -2832,9 +3011,9 @@ function cardNode(card) {
           if (why) sp.title = why;
           ul.appendChild(sp);
         });
-        ul.hidden = true;
-        body.appendChild(ul);
-        moreToggle(body, [ul], b.items.length + (b.more ? " + " + b.more : "") + " field(s) with no value");
+        ul.hidden = !full;
+        host.appendChild(ul);
+        moreToggle(host, [ul], b.items.length + (b.more ? " + " + b.more : "") + " field(s) with no value", full);
       }
     } else if (b.type === "contributed") {
       // Un valor que BioQL no calcula, dentro de la MISMA respuesta: se dibuja con las clases de una fila de
@@ -2849,7 +3028,7 @@ function cardNode(card) {
       if (b.value) c.appendChild(el("div", "crow-v", String(b.value)));
       const pie = [b.basis ? "fuente: " + b.basis : "", b.not_a || ""].filter(Boolean).join(" · ");
       if (pie) c.appendChild(el("p", "fine crow-s", pie));
-      body.appendChild(c);
+      host.appendChild(c);
     } else if (b.type === "links") {
       const d = el("div", "row-head");
       // The card already refuses a bad scheme, and so does this: a link is an anchor, and `javascript:` or a
@@ -2862,7 +3041,7 @@ function cardNode(card) {
         a.href = u; a.target = "_blank"; a.rel = "noopener noreferrer";
         d.appendChild(a);
       });
-      body.appendChild(d);
+      host.appendChild(d);
     } else if (b.text) {
       const t = String(b.text);
       // Una frase escrita para leerse NO es un bloque de datos. `honesty`, `narrative` y la mision salian en
@@ -2884,15 +3063,71 @@ function cardNode(card) {
           w.appendChild(el("p", null, t));
         }
         if (b.path) w.title = b.path;
-        body.appendChild(w);
+        host.appendChild(w);
       } else {
-        const cut = t.length > 600;
-        body.appendChild(el("pre", "sdf", cut ? t.slice(0, 600) + "\n… " + (t.length - 600) + " more character(s)" : t));
+        // El panel abierto existe precisamente para traerlo entero.
+        const cut = !full && t.length > 600;
+        host.appendChild(el("pre", "sdf", cut ? t.slice(0, 600) + "\n… " + (t.length - 600) + " more character(s)" : t));
       }
     }
-  });
-  box.appendChild(body);
+}
 
+// ------------------------------------------------------------------ Open Cards: varias tarjetas a la vez
+//
+// Por que una tarjeta necesita un sitio propio, y por que varias a la vez.
+//
+// Una tarjeta del chat es una LECTURA: ocho hechos, ocho filas, el titular y lo demas detras de un boton. Eso
+// esta bien para enterarse y es inutil para trabajar — y trabajar es comparar. Medido en el docking real de
+// 1M17: 208 hechos y 26 ramas en una sola respuesta. Para decidir si una molecula sirve hay que mirar su
+// toxicologia AL LADO de su afinidad, y dos candidatos uno junto al otro; en una columna de chat eso son dos
+// pantallas de scroll y la memoria del que mira.
+//
+// Asi que `Open` saca la tarjeta del hilo y la pone aqui, entera y sin topes, con sus secciones, su filtro, su
+// orden y su descarga. Varias caben a la vez porque el tablero es una reja de una, dos o tres columnas, y una
+// que importa se pone `Wide`. Cada panel GUARDA su nodo: cambiar de seccion y volver no pierde el filtro que
+// habia escrito, el orden que habia puesto ni el visor 3D que habia abierto.
+//
+// Lo que NO hace: no vuelve a pedir nada. Todo lo que dibuja ya llego con la respuesta —la tarjeta y su cuerpo
+// en bruto, que es lo que alimenta la seccion `Raw`—, y cada peticion a BioQL seria una linea mas del registro
+// firmado por mirar algo que ya estaba en la ventana.
+const DESK = [];
+let deskSeq = 0;
+let deskCols = 2;
+
+// Que seccion dibuja cada tipo de bloque. Lo que no este en ninguna lista cae en `Overview`: un bloque nuevo
+// de `cards.py` tiene que SALIR por algun sitio, y un panel que se calla un dato es el defecto que esta app
+// existe para no tener.
+const DESK_SECTS = [
+  { id: "overview", label: "Overview", types: ["headline", "status", "gates", "contributed", "text"] },
+  { id: "structure", label: "Structure", types: ["molecule3d", "molecule2d", "gallery"] },
+  { id: "charts", label: "Charts", types: ["series", "converge", "radar", "chart_image"] },
+  { id: "data", label: "Data", types: ["facts", "table"] },
+  { id: "gaps", label: "Not measured", types: ["absent"] },
+  { id: "files", label: "Files", types: ["links"] },
+];
+
+function blockType(b) {
+  return String((b && b.type) || (b && b.text ? "text" : "") || "");
+}
+
+function sectOf(b) {
+  const t = blockType(b);
+  const s = DESK_SECTS.find((x) => x.types.indexOf(t) >= 0);
+  return s ? s.id : "overview";
+}
+
+/** Cuanto hay dentro de un bloque, para que la pestana lo diga antes de abrirla. */
+function blockWeight(b) {
+  if (b.type === "facts") return (b.rows || []).length;
+  if (b.type === "table") return (b.rows || []).length;
+  if (b.type === "gallery") return (b.items || []).length;
+  if (b.type === "links") return (b.items || []).length;
+  if (b.type === "absent") return 1 + (Array.isArray(b.items) ? b.items.length : 0);
+  return 1;
+}
+
+/** De donde salio el numero: la misma tira que lleva la tarjeta del chat, dicha una sola vez para las dos. */
+function provStrip(card) {
   const p = card.provenance || {};
   const prov = el("div", "prov");
   prov.appendChild(el("span", "fact-k", "ran on"));
@@ -2901,7 +3136,262 @@ function cardNode(card) {
                       p.is_real_hardware === true ? "concerns" : "plain"));
   (p.ibm_job_ids || []).forEach((j) => prov.appendChild(el("span", "hash", j)));
   (p.quantum_backends || []).slice(0, 3).forEach((bk) => prov.appendChild(el("span", "hash", bk)));
-  box.appendChild(prov);
+  return prov;
+}
+
+/** El cuerpo en bruto de la respuesta, entero y descargable. Es la unica seccion que no pasa por `cards.py`,
+ *  y por eso es la que contesta "¿se dejo algo fuera?" sin tener que creerse a nadie. */
+function rawPane(pane, raw) {
+  let shown = raw, parsed = null;
+  try {
+    parsed = JSON.parse(raw);
+    shown = JSON.stringify(parsed, null, 2);
+  } catch (e) { /* no era JSON: se enseña tal cual llego */ }
+  const h = el("div", "blk-h", "what BioQL answered, unread by the card");
+  const acts = el("span", "blk-acts");
+  acts.appendChild(el("span", "hash", shown.length + " characters"));
+  acts.appendChild(downloadBtn("JSON", "bioql-result.json", "application/json", () => shown));
+  h.appendChild(acts);
+  pane.appendChild(h);
+  pane.appendChild(el("pre", "sdf", shown));
+}
+
+/** La tarjeta ENTERA, en secciones. Sin topes: todos los hechos, todas las filas, el texto sin recortar. */
+function cardFull(card, ctx) {
+  const wrap = el("div", "full");
+  const blocks = (card.blocks || []).filter(Boolean);
+  const mine = new Map();
+  blocks.forEach((b) => {
+    const k = sectOf(b);
+    if (!mine.has(k)) mine.set(k, []);
+    mine.get(k).push(b);
+  });
+  const raw = ctx && ctx.raw ? String(ctx.raw) : "";
+  const tabs = DESK_SECTS.filter((s) => (mine.get(s.id) || []).length).slice();
+  if (raw) tabs.push({ id: "raw", label: "Raw", types: [] });
+
+  if (card.subtitle) wrap.appendChild(el("p", "card-sub", card.subtitle));
+  (card.findings || []).forEach((f) => {
+    const w = el("p", "stat-i", f.code + (f.why ? " · " + f.why : ""));
+    wrap.appendChild(w);
+  });
+  if (!tabs.length) {
+    wrap.appendChild(el("p", "empty", "the card carries no blocks to draw"));
+    wrap.appendChild(provStrip(card));
+    return wrap;
+  }
+
+  const bar = el("div", "ftabs", null);
+  bar.setAttribute("role", "tablist");
+  const panes = el("div", "fpanes");
+  wrap.appendChild(bar);
+  wrap.appendChild(panes);
+
+  const built = new Set();
+  const fill = (s, pane) => {
+    if (built.has(s.id)) return;
+    built.add(s.id);
+    if (s.id === "raw") { rawPane(pane, raw); return; }
+    (mine.get(s.id) || []).forEach((b) => blockNode(b, pane, { full: true }));
+  };
+
+  const made = [];
+  tabs.forEach((s, i) => {
+    const pane = el("div", "fpane");
+    pane.hidden = i > 0;
+    panes.appendChild(pane);
+    const bt = el("button", "ftab" + (i === 0 ? " on" : ""));
+    bt.type = "button";
+    bt.setAttribute("role", "tab");
+    bt.setAttribute("aria-selected", i === 0 ? "true" : "false");
+    bt.appendChild(el("span", "ftab-w", s.label));
+    const n = s.id === "raw" ? 0 : (mine.get(s.id) || []).reduce((a, b) => a + blockWeight(b), 0);
+    if (n > 1) bt.appendChild(el("em", "ftab-n", String(n)));
+    bar.appendChild(bt);
+    made.push({ s: s, bt: bt, pane: pane });
+    bt.addEventListener("click", () => {
+      made.forEach((m) => {
+        const on = m.bt === bt;
+        m.bt.classList.toggle("on", on);
+        m.bt.setAttribute("aria-selected", on ? "true" : "false");
+        m.pane.hidden = !on;
+      });
+      // Se dibuja al abrirla por primera vez y se queda drawn: una tabla de 200 filas y un visor 3D no
+      // tienen por que construirse para una seccion que nadie va a mirar, ni rehacerse al volver a ella.
+      fill(s, pane);
+    });
+  });
+  fill(tabs[0], made[0].pane);
+  wrap.appendChild(provStrip(card));
+  return wrap;
+}
+
+/** Lo que se cierra, se cierra de verdad: un visor 3D deja un contexto WebGL vivo, y un navegador tira el mas
+ *  viejo pasados unos dieciseis. Con cuatro paneles abiertos y su visor cada uno, el quinto dejaba la pantalla
+ *  en negro sin decir por que. */
+function deskFree(node) {
+  node.querySelectorAll(".mol3d").forEach((m) => {
+    if (typeof m._dispose === "function") {
+      try { m._dispose(); } catch (e) { /* ya estaba cerrado */ }
+      m._dispose = null;
+    }
+  });
+}
+
+function deskClose(it) {
+  const i = DESK.indexOf(it);
+  if (i >= 0) DESK.splice(i, 1);
+  deskFree(it.node);
+  it.node.remove();
+  if (view === "desk") draw();
+  drawTabs();
+}
+
+function deskPanel(it) {
+  const pan = el("div", "pan");
+  const head = el("div", "pan-h");
+  const t = el("b", "pan-t", it.title);
+  head.appendChild(t);
+  if (it.card.verdict) head.appendChild(chip(it.card.verdict, it.card.verdict));
+  if (it.ctx && it.ctx.tool) head.appendChild(el("span", "hash", it.ctx.tool));
+  if (it.when) head.appendChild(el("span", "hash", when(it.when)));
+  const acts = el("div", "pan-a");
+  const wide = el("button", "tool", "Wide");
+  wide.type = "button";
+  wide.title = "Give this panel the full width of the board";
+  wide.addEventListener("click", () => {
+    const on = pan.classList.toggle("wide");
+    wide.classList.toggle("on", on);
+  });
+  const fold = el("button", "tool", "Fold");
+  fold.type = "button";
+  fold.title = "Collapse this panel to its title";
+  fold.addEventListener("click", () => {
+    const on = pan.classList.toggle("fold");
+    fold.textContent = on ? "Unfold" : "Fold";
+  });
+  const x = el("button", "tool", "Close");
+  x.type = "button";
+  x.addEventListener("click", () => deskClose(it));
+  acts.appendChild(wide);
+  acts.appendChild(fold);
+  acts.appendChild(x);
+  head.appendChild(acts);
+  pan.appendChild(head);
+  const body = el("div", "pan-b");
+  body.appendChild(cardFull(it.card, it.ctx));
+  pan.appendChild(body);
+  return pan;
+}
+
+/** Abrir una tarjeta. Un grupo se abre como lo que es: una tarjeta por llamada, no un panel con todo dentro. */
+function deskAdd(card, ctx) {
+  if (!card) return 0;
+  if (card.kind === "group") {
+    let n = 0;
+    (card.cards || []).forEach((c) => { n += deskAdd(c, ctx); });
+    return n;
+  }
+  deskSeq += 1;
+  const it = { id: deskSeq, card: card, ctx: ctx || {}, when: Date.now() / 1000,
+               title: card.title || card.kind || "result" };
+  it.node = deskPanel(it);
+  DESK.push(it);
+  return 1;
+}
+
+function openInDesk(card, ctx) {
+  const n = deskAdd(card, ctx);
+  if (!n) return;
+  toast(n === 1 ? "opened in Open Cards · " + DESK.length + " open"
+                : n + " cards opened · " + DESK.length + " open");
+  open_("desk");
+}
+
+function drawDesk(box) {
+  const bar = el("div", "board-bar");
+  const seg = el("span", "seg");
+  seg.setAttribute("role", "tablist");
+  [1, 2, 3].forEach((n) => {
+    const b = el("button", null, String(n));
+    b.type = "button";
+    b.setAttribute("role", "tab");
+    b.setAttribute("aria-selected", n === deskCols ? "true" : "false");
+    b.title = n === 1 ? "One card at full width" : n + " cards side by side";
+    b.addEventListener("click", () => { deskCols = n; draw(); });
+    seg.appendChild(b);
+  });
+  bar.appendChild(el("span", "fine", DESK.length + (DESK.length === 1 ? " card open" : " cards open")));
+  bar.appendChild(el("span", "st-gap"));
+  bar.appendChild(el("span", "fine", "columns"));
+  bar.appendChild(seg);
+  if (DESK.length) {
+    const all = el("button", "tool", "Close all");
+    all.type = "button";
+    all.addEventListener("click", () => {
+      DESK.slice().forEach((it) => { deskFree(it.node); it.node.remove(); });
+      DESK.length = 0;
+      draw();
+      drawTabs();
+    });
+    bar.appendChild(all);
+  }
+  box.appendChild(bar);
+
+  if (!DESK.length) {
+    box.appendChild(el("p", "empty", "Nothing open yet. Every card in the chat and every recovered result has an "
+                                   + "Open button; what you open lands here, side by side, with every field, "
+                                   + "every row and the raw answer behind it."));
+    return;
+  }
+  const board = el("div", "board");
+  board.setAttribute("data-cols", String(deskCols));
+  DESK.forEach((it) => board.appendChild(it.node));
+  box.appendChild(board);
+}
+
+function cardNode(card, ctx) {
+  // A fan-out: several independent calls that ran AT THE SAME TIME. One card each, under a head that counts the
+  // states — merging them into one card would lose which answer came from which call.
+  if (card.kind === "group") {
+    const wrap = el("div", "group-card");
+    const head = el("div", "group-head");
+    head.appendChild(el("h3", "card-title", card.title || "run together"));
+    Object.keys(card.counts || {}).forEach((s) => head.appendChild(chip(s.toLowerCase() + " " + card.counts[s],
+                                                                       s.toLowerCase())));
+    head.appendChild(el("span", "hash", "group " + String(card.group || "").slice(0, 8)));
+    // Un abanico se abre entero: una llamada, un panel. Juntarlas en uno perderia de que llamada vino cada
+    // respuesta, que es la unica razon por la que este grupo existe.
+    const todas = el("button", "tool card-open", "Open all");
+    todas.type = "button";
+    todas.title = "Open every card of this fan-out side by side";
+    todas.addEventListener("click", () => openInDesk(card, ctx));
+    head.appendChild(todas);
+    if (card.subtitle) head.appendChild(el("p", "card-sub", card.subtitle));
+    wrap.appendChild(head);
+    (card.cards || []).forEach((c) => { if (c) wrap.appendChild(cardNode(c, ctx)); });
+    return wrap;
+  }
+  const box = el("div", "card" + (card.verdict === "contradicted" ? " contradicted" : ""));
+  const head = el("div", "card-head");
+  head.appendChild(el("h3", "card-title", card.title || card.kind || "result"));
+  if (card.verdict) head.appendChild(chip(card.verdict, card.verdict));
+  (card.findings || []).slice(0, 4).forEach((f) => head.appendChild(chip(f.code, "contradicted")));
+  // Sacar la tarjeta del hilo y abrirla entera, al lado de las demas. La tarjeta del chat se queda como esta:
+  // una lectura. El panel es para trabajar — y para comparar, que es lo que una columna de chat no deja hacer.
+  const abre = el("button", "tool card-open", "Open");
+  abre.type = "button";
+  abre.title = "Open this card in Open Cards: every field, every row, charts, structures and the raw answer";
+  abre.addEventListener("click", () => openInDesk(card, ctx));
+  head.appendChild(abre);
+  if (card.subtitle) head.appendChild(el("p", "card-sub", card.subtitle));
+  box.appendChild(head);
+
+  const body = el("div", "card-body");
+  (card.blocks || []).forEach((b) => blockNode(b, body, { full: false }));
+  box.appendChild(body);
+
+  box.appendChild(provStrip(card));
   return box;
 }
 
@@ -2923,7 +3413,10 @@ function beat(host, e, turn) {
     if (turn) { turn.open = d; turn.began = Date.now(); }
   } else if (e.type === "tool_result" && e.card) {
     closeStep(turn, e.card);
-    host.appendChild(cardNode(e.card));
+    // `e.text` es el cuerpo que devolvio la ruta, tal cual. Ya venia en el evento y no se usaba: es lo que
+    // deja que el panel conteste "¿se dejo algo fuera?" sin volver a pedirle nada a BioQL.
+    const ran = turn && turn.tools.length ? turn.tools[turn.tools.length - 1] : "";
+    host.appendChild(cardNode(e.card, { raw: e.text, tool: ran }));
   }
   else if (e.type === "fail") host.appendChild(el("div", "beat beat-fail", e.text));
   else if (e.type === "raw") host.appendChild(el("div", "beat fine", e.text));
@@ -3123,6 +3616,7 @@ async function draw() {
     case "usage": await drawUsage(box); break;
     case "settings": await drawSettings(box); break;
     case "chats": drawChats(box); break;
+    case "desk": drawDesk(box); break;
   }
   if (mine !== seq) return;                       // a later click already took this page
   const host = $("pageBody");

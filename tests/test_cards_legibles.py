@@ -213,7 +213,7 @@ def test_el_bolsillo_se_calcula_a_mano_y_no_con_el_selector_roto():
     el lienzo en blanco es peor que no tener el botón, así que la distancia se calcula aquí.
     """
     js = (Path(__file__).resolve().parent.parent / "app" / "web" / "app.js").read_text()
-    i = js.index('poner("Bolsillo"')
+    i = js.index('poner("Pocket"')
     cuerpo = js[i:i + 2000]
     assert "within:" not in cuerpo, "volvió el selector que devuelve cero"
     assert "selectedAtoms" in cuerpo and "dx * dx" in cuerpo, "ya no se calcula la distancia"
@@ -223,7 +223,7 @@ def test_el_bolsillo_se_calcula_a_mano_y_no_con_el_selector_roto():
 
 def test_los_tres_modos_del_visor_existen():
     js = (Path(__file__).resolve().parent.parent / "app" / "web" / "app.js").read_text()
-    for modo in ('poner("Cartoon"', 'poner("Superficie"', 'poner("Bolsillo"'):
+    for modo in ('poner("Cartoon"', 'poner("Surface"', 'poner("Pocket"'):
         assert modo in js, f"falta el modo {modo}"
     # el de superficie necesita proteína; el de bolsillo, proteína Y ligando
     assert "if (prot >= 0 && lig >= 0 && parts.length > 1)" in js
