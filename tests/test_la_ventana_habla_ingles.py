@@ -61,6 +61,10 @@ CASTELLANO = re.compile(
     # tilde: dos botones del visor 3D ('Superficie', 'Bolsillo') y dos estados de boton
     # ('abriendo…', 'trazando…'). Un guardia solo ve lo que se le ha dicho que mire.
     r"superficie|bolsillo|abriendo|trazando|estructura|grafico|graficos|"
+    # "12 contacto(s) polar(es) N/O a <=3,5 A" vivio dos dias en la nota del bolsillo: ni
+    # una tilde, ni una palabra de la lista. Lo que se dibuja debajo de un acople es lo que
+    # mas se lee de el.
+    r"contacto|contactos|polares|puente|puentes|residuo|residuos|atomo|atomos|"
     r"motivos|fotograma|fotogramas|esqueleto|bucles|linea|lineas|escala|orbita|pelicula|"
     r"residuo|residuos|cobertura|objetivo|empirica|veredicto|brazo|brazos|calibrar|calibrado|"
     r"ausencia|motivo|razon|valor|valores|vacio|vacios|rama|ramas|raiz|campo|campos|umbral|"

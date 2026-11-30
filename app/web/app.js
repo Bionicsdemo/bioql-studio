@@ -1842,6 +1842,37 @@ function filmPlayer(box, v) {
   return fig;
 }
 
+/** Que se esta mirando exactamente, dicho antes de que nadie lo interprete.
+ *
+ *  Dos cosas que un acople dibujado no puede callar: que la estructura del PDB SUELE traer su propio ligando
+ *  cristalografico dentro (1M17 trae `AQ4`, la erlotinib con la que se resolvio), asi que lo que se ve puede
+ *  ser DOS moleculas y una de ellas no es el resultado; y que el ligando que la ruta devuelve no esta
+ *  acoplado, por si algun dia se dibuja.
+ */
+function receptorNote(v, partes) {
+  const dichos = [];
+  const pdb = String((v && v.protein_pdb) || "");
+  const het = {};
+  pdb.split("\n").forEach((l) => {
+    if (l.indexOf("HETATM") === 0) {
+      const n = l.slice(17, 20).trim();
+      if (n && n !== "HOH") het[n] = (het[n] || 0) + 1;
+    }
+  });
+  const nombres = Object.keys(het);
+  if (nombres.length) {
+    dichos.push("the PDB entry carries its own ligand(s) — "
+      + nombres.map((n) => n + " (" + het[n] + " atoms)").join(", ")
+      + " — drawn here beside the pose, and they are the crystal's, not this run's");
+  }
+  if (partes.some((p) => p.role === "pose")) {
+    dichos.push("the ligand drawn is the pose this run returned");
+  } else {
+    dichos.push("this run returned no pose, so only the receptor is drawn");
+  }
+  return dichos.join(" \u00b7 ");
+}
+
 function structureNode(b) {
   const parts = Array.isArray(b.parts) && b.parts.length
     ? b.parts
@@ -1885,10 +1916,61 @@ function structureNode(b) {
   film.type = "button";
   film.title = "Render the ligand close-up with PyMOL and step through it frame by frame";
   head.appendChild(film);
+  // La proteina. Una pose sin ella es una molecula flotando en negro: lo que se mira de un acople es DONDE
+  // entra. El resultado de docking no trae el receptor, solo `pdb_id` — y esta ventana no puede ir a buscarlo
+  // fuera (`connect-src 'self'`). BioQL si lo tiene, y lo da con solo el identificador.
+  if (b.receptor_offer && b.receptor_offer.pdb_id) {
+    const rec = el("button", "tool mol3d-rec", "Receptor " + b.receptor_offer.pdb_id);
+    rec.type = "button";
+    rec.title = "Ask BioQL for " + b.receptor_offer.pdb_id + " and draw the ligand inside it";
+    head.appendChild(rec);
+    rec.addEventListener("click", async () => {
+      rec.disabled = true;
+      const antes = rec.textContent;
+      rec.textContent = "asking BioQL\u2026";
+      try {
+        const got = await api("/api/call", { name: "api_render_docking_complex",
+                                             args: { pdb_id: b.receptor_offer.pdb_id,
+                                                     smiles: b.receptor_offer.smiles } });
+        const r = got.body;
+        if (!r || r.state !== "RESOLVED" || !r.value) {
+          note.textContent = "BioQL did not return the receptor: " + ((r && r.detail) || "no answer");
+          rec.disabled = false; rec.textContent = antes; return;
+        }
+        const v = r.value;
+        if (!(typeof v.protein_pdb === "string" && v.protein_pdb.trim())) {
+          note.textContent = "BioQL answered without a receptor in it";
+          rec.disabled = false; rec.textContent = antes; return;
+        }
+        // De esta respuesta se toma SOLO la proteina, y es a proposito.
+        //
+        // La ruta devuelve tambien un `ligand_sdf`, y ese ligando NO esta acoplado: medido el 2026-11-30
+        // con 1M17, su centro es el centro exacto del bolsillo (22,01 0,25 52,72 contra 22,01 0,25 52,79)
+        // y su atomo mas cercano a la proteina esta a 0,56 A — encima de ella, no unido a ella. Es un
+        // conformero de RDKit trasladado al sitio: una colocacion, no una pose. Dibujarlo al lado de una
+        // afinidad de -9,158 kcal/mol diria que ESO es lo que se midio, y no lo es.
+        //
+        // La pose de verdad ya esta en la tarjeta (`best_pose_pdbqt`, lo que devolvio Vina) y viene en el
+        // mismo sistema de coordenadas, asi que la proteina de BioQL y la pose del resultado encajan.
+        const dentro = [{ role: "protein", format: "pdb", data: v.protein_pdb,
+                          path: b.receptor_offer.pdb_id, bytes: v.protein_pdb.length }]
+          .concat(parts.filter((p) => p.role === "pose" || p.role === "ligand" || p.role === "molecule"));
+        const bloque = Object.assign({}, b, { parts: dentro, receptor_offer: null,
+                                              receptor_note: receptorNote(v, dentro) });
+        const fresco = structureNode(bloque);
+        if (box.parentNode) box.parentNode.replaceChild(fresco, box);
+        if (typeof box._dispose === "function") { try { box._dispose(); } catch (e) { /* ya cerrado */ } }
+      } catch (e) {
+        note.textContent = "the receptor could not be fetched: " + String((e && e.message) || e);
+        rec.disabled = false; rec.textContent = antes;
+      }
+    });
+  }
   const stage = el("div", "mol3d-stage");
   box.appendChild(stage);
   const note = el("p", "fine");
   box.appendChild(note);
+  if (b.receptor_note) box.appendChild(el("p", "stat-i", b.receptor_note));
   big.addEventListener("click", async () => {
     big.disabled = true;
     const was = big.textContent;
@@ -2010,7 +2092,10 @@ function structureNode(b) {
       });
       // Encuadre: la estructura ENTERA. Centrar en el ligando deja la camara dentro de la proteina y lo que se ve
       // es un trozo de helice, no un complejo (comprobado en WebKit con el cuerpo real: 129 KB de proteina).
-      const lig = parts.findIndex((p) => p.role === "ligand" || p.role === "molecule");
+      // Una POSE es un ligando: es el ligando colocado donde el acople lo puso. Dejarla fuera de esta
+      // cuenta dejaba sin camara y sin boton de bolsillo justo al caso que mas lo pide — una pose dentro de
+      // su receptor — en cuanto el receptor llegaba por separado.
+      const lig = parts.findIndex((p) => p.role === "ligand" || p.role === "molecule" || p.role === "pose");
       viewer.zoomTo();
       if (lig >= 0 && parts.length > 1) viewer.center({ model: lig }, 0);
       viewer.render();
@@ -2021,7 +2106,11 @@ function structureNode(b) {
       // El visor rápido tenía estilos por papel y ningún control: para ver si un bolsillo ENVUELVE al ligando
       // hace falta una superficie, y para eso había que irse a Mol*. Son tres llamadas de 3Dmol sobre la
       // estructura que ya está cargada — ni una petición más, ni una línea más en el registro.
-      const prot = parts.findIndex((p) => p.role !== "ligand" && p.role !== "molecule");
+      // Y una proteina es una MACROMOLECULA, no "lo que no era un ligando": con solo una pose en la
+      // tarjeta, esa resta la elegia a ella como proteina y `Surface` dibujaba una superficie sobre el
+      // ligando llamandola el receptor.
+      const prot = parts.findIndex((p) => (p.format === "pdb" || p.format === "cif")
+                                       && p.role !== "ligand" && p.role !== "molecule" && p.role !== "pose");
       const modos = el("div", "mol3d-modes");
       const poner = (nombre, fn) => {
         const btn = el("button", "tool mode", nombre);
@@ -2058,7 +2147,14 @@ function structureNode(b) {
           // complejo donde hay 45 a menos de 8 A, en sus tres formas (`within`, con `byres`, y con las claves
           // al reves). Un boton que deja el lienzo en blanco es peor que no tener el boton, asi que la distancia
           // se calcula a mano -- nueve lineas, deterministas, y comprobadas: 9 residuos, 72 atomos.
-          const P = viewer.selectedAtoms({ model: prot });
+          // La PROTEINA, sin lo que no es proteina. Una entrada del PDB trae sus aguas y, muy a menudo, el
+          // ligando con el que se resolvio: 1M17 trae la erlotinib cristalografica (`AQ4`, 29 atomos). Contar
+          // esos atomos como bolsillo dice que la pose toca residuos que no toca, y la distancia mas corta que
+          // sale no es a la proteina sino a la OTRA copia del ligando — medido: 1,03 A, que entre atomos
+          // pesados no es un contacto, es la misma molecula dos veces.
+          const todos = viewer.selectedAtoms({ model: prot });
+          const P = todos.filter((a) => !a.hetflag);
+          const otros = todos.length - P.length;
           const L = viewer.selectedAtoms({ model: lig });
           const R2 = 64;                       // 8 A al cuadrado, para no sacar raices en el bucle
           const resi = new Set();
@@ -2107,12 +2203,13 @@ function structureNode(b) {
           if (tocan.length) viewer.setStyle({ model: prot, resi: tocan },
                                             { cartoon: { color: "spectrum" }, stick: { radius: 0.12 } });
           const corto = pares.length ? " · the shortest " + pares[0][2].toFixed(2) + " Å" : "";
+          const aparte = otros ? ` · ${otros} atom(s) of water or of the crystal's own ligand are left out of this count` : "";
           note.textContent = `${resi.size} residue(s) within 8 Å of the ligand · `
             + (pares.length
-                ? `${pares.length} contacto(s) polar(es) N/O a ≤3,5 Å${corto}`
+                ? `${pares.length} polar N/O contact(s) at ≤3.5 Å${corto}`
                   + (pares.length > DIBUJA ? ` (the ${DIBUJA} shortest are drawn)` : "")
                   + " — no hydrogens: these are not measured hydrogen bonds"
-                : "no N/O within 3.5 Å: the ligand sits there and touches nothing polar");
+                : "no N/O within 3.5 Å: the ligand sits there and touches nothing polar") + aparte;
         });
       }
       if (modos.children.length > 1) head.appendChild(modos);

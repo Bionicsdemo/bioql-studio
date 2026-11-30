@@ -1276,6 +1276,32 @@ def _structure_blocks(payload: Any, consumed: set[str]) -> list[dict]:
         dibujos.append(block)
         hechas.append(rama)
 
+    # La pose SIN la proteina en la que se mete no es un acople: es una molecula flotando en negro.
+    #
+    # Medido con el docking real de 1M17: la respuesta trae `best_pose_pdbqt` y `pdb_id: "1M17"`, y NINGUN
+    # receptor. Un identificador de PDB no es una estructura, y esta ventana no puede ir a buscarlo fuera
+    # (su CSP es `connect-src 'self'`). Pero BioQL SI lo tiene: `/api/render/docking_complex` devuelve, con
+    # solo el `pdb_id`, los 252 720 caracteres de la proteina, el ligando en SDF y el sitio de union —ruta
+    # `local`, 0,2 s, sin aprobacion ni gasto—. La tarjeta no se lo pedia nunca.
+    #
+    # Asi que cuando hay con que pedirlo y falta la proteina, el bloque lo DICE y la ventana pone el boton.
+    # No se pide aqui: construir una tarjeta no puede llamar a nadie, o mirar un resultado guardado escribiria
+    # lineas nuevas en el registro firmado.
+    if dibujos and not any(c["role"] in ("protein", "complex", "pocket")
+                           for b in dibujos for c in b.get("parts", [])):
+        _, pdb_id = _first(payload, "pdb_id", "pdb", "target_pdb")
+        _, smiles = _first(payload, "smiles", "canonical_smiles")
+        if isinstance(pdb_id, str) and re.fullmatch(r"[0-9A-Za-z]{4}", pdb_id.strip()) \
+                and isinstance(smiles, str) and smiles.strip():
+            _, afinidad = _first(payload, "vina_score_kcal", "binding_affinity", "affinity_kcal_mol")
+            oferta = {"pdb_id": pdb_id.strip().upper(), "smiles": smiles.strip()}
+            if isinstance(afinidad, (int, float)):
+                oferta["affinity"] = float(afinidad)
+            # El nombre de la diana NO se adivina. `_first(payload, "target")` cogio `FOXA2` de la
+            # columna `target` de la tabla de aristas de la GRN: un nombre sacado de otra cosa es peor que
+            # ninguno, porque se lee como si alguien lo hubiera dicho. BioQL solo necesita el `pdb_id`.
+            dibujos[0]["receptor_offer"] = oferta
+
     resto = [r for r in orden if r not in hechas]
     if resto:
         avisos.append({"type": "text",
