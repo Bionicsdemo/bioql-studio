@@ -76,9 +76,44 @@ xattr -cr "$APP" 2>/dev/null || true
 # NOT COPIED: Agtr's `codesign … || echo "note: not signed"` (build.sh:98) turns a signing failure into a note, so a
 # build that is not signed at all still prints "built:" and reads as success. Here an ad-hoc signature is required and
 # the build fails without one; a real Developer ID is what notarization needs (app/dmg.md).
-codesign --force --deep --sign - "$APP"
-codesign --verify --deep --strict "$APP"
-echo "built: $APP (version $VERSION, ad-hoc signature only — not notarizable; see app/dmg.md)"
+# La firma: Developer ID si hay identidad, ad-hoc si no.
+#
+# Ad-hoc funciona en la maquina que la construye y SOLO ahi: `spctl -a -t exec`
+# la rechaza, asi que en el portatil de otra persona macOS no la abre. Para que
+# alguien de fuera la instale hacen falta dos cosas, y ninguna es codigo:
+#   1. una cuenta de Apple Developer (99 USD/ano) con su certificado
+#      "Developer ID Application" en el llavero;
+#   2. credenciales de notarizacion guardadas una vez con
+#      `xcrun notarytool store-credentials bioql-notary \
+#           --apple-id <correo> --team-id <TEAMID> --password <app-specific>`
+#
+# Con eso, este mismo script firma y notariza sin tocar nada mas. Sin eso,
+# sigue haciendo exactamente lo de siempre y lo DICE, en vez de fingir.
+IDENTIDAD="${BIOQL_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
+    | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -1)}"
+
+if [ -n "$IDENTIDAD" ]; then
+  echo "firmando con: $IDENTIDAD"
+  codesign --force --deep --options runtime --timestamp --sign "$IDENTIDAD" "$APP"
+  codesign --verify --deep --strict "$APP"
+  if xcrun notarytool history --keychain-profile "${BIOQL_NOTARY_PROFILE:-bioql-notary}" >/dev/null 2>&1; then
+    ZIP="$(dirname "$APP")/notarizar.zip"
+    ditto -c -k --keepParent "$APP" "$ZIP"
+    xcrun notarytool submit "$ZIP" --keychain-profile "${BIOQL_NOTARY_PROFILE:-bioql-notary}" --wait
+    xcrun stapler staple "$APP"
+    rm -f "$ZIP"
+    echo "built: $APP (version $VERSION, Developer ID + notarizada y grapada)"
+  else
+    echo "built: $APP (version $VERSION, Developer ID — SIN notarizar: no hay perfil"
+    echo "       '${BIOQL_NOTARY_PROFILE:-bioql-notary}' en el llavero. Gatekeeper la seguira rechazando"
+    echo "       en otra maquina; mira la nota de arriba para crearlo)"
+  fi
+else
+  codesign --force --deep --sign - "$APP"
+  codesign --verify --deep --strict "$APP"
+  echo "built: $APP (version $VERSION, firma ad-hoc — NO se abre en otra maquina;"
+  echo "       \`spctl -a -t exec\` la rechaza. Mira la nota en este fichero para firmarla de verdad)"
+fi
 
 # NOT COPIED: the --standalone path, which fetches the LATEST python-build-standalone and cloudflared from GitHub at
 # build time (Agtr build.sh:62-76). An unpinned "latest" means two builds of the same commit can carry different
