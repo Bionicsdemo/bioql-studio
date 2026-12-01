@@ -154,7 +154,22 @@ def _own_mode(node: Any) -> list[str]:
     return [str(node[k]) for k in MODE_KEYS if isinstance(node.get(k), (str, int, float))]
 
 
-def check(result: Any, provenance: dict | None = None) -> list[dict]:
+# Una COMPROBACION DE SALUD lista lo que hay; no afirma haber corrido en ello.
+#
+# `api_tools_pipeline_pbpk_health` contesta `{"backend": "ibm_fez", ...}` y eso
+# dice "el backend configurado es ibm_fez", no "esto corrio en ibm_fez": una
+# ruta de salud no ejecuta nada. El verificador lo leia como una reclamacion de
+# hardware sin job id y marcaba en rojo SIETE rutas `*_health` seguidas.
+#
+# Solo se exime la regla de "nombro hardware sin job": todo lo demas se
+# comprueba igual, y la ruta por la que llega la CIENCIA de un trabajo
+# terminado (`/api/pipeline/job/<id>/result`) no es de salud, asi que sigue
+# comprobandose entera. Exentar todas las rutas `status` saltaria justo el
+# cuerpo que importa.
+ES_SALUD = re.compile(r"(^|_)health$|/health$|(^|_)status$", re.I)
+
+
+def check(result: Any, provenance: dict | None = None, tool: str | None = None) -> list[dict]:
     """[{severity, code, detail, path}], worst first. An empty list means nothing contradicted itself."""
     prov = provenance or {}
     out: list[dict] = []
@@ -188,7 +203,8 @@ def check(result: Any, provenance: dict | None = None) -> list[dict]:
     # --- provenance against itself (real-or-null)
     if real is True and not jobs:
         say(HIGH, "hardware_without_job", "the answer says is_real_hardware true but carries no job id to prove it", "$")
-    if hardware and not jobs and real is not True:
+    salud = bool(tool and ES_SALUD.search(tool))
+    if hardware and not jobs and real is not True and not salud:
         # A field naming a real device IS a hardware claim, even when no `is_real_hardware` flag was set. Reading
         # only the flag let `quantum_backend: "ibm_fez"` with no job id pass in silence.
         say(HIGH, "hardware_named_without_job",

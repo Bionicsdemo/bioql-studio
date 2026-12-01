@@ -376,7 +376,7 @@ class Adapter:
         # science; nothing in the answer is altered.
         # Every answer, with no exempt kind: the science of a finished job arrives through a *status* route
         # (/api/pipeline/job/<id>/result), so exempting status reads would skip exactly the body that matters.
-        checked = verify.check(res.value, prov) if res.resolved else []
+        checked = verify.check(res.value, prov, tool=name) if res.resolved else []
         res = Resolution(res.state, res.source, res.detail, res._value,
                          {**res.meta, "provenance": prov, "tool": name, "seconds": round(time.time() - began, 3),
                           "verdict": verify.verdict(checked) if res.resolved else None, "findings": checked})
