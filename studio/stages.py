@@ -147,8 +147,15 @@ def snapshot(progress: object, pipeline_id: str, matched_by: str) -> dict:
 
 def unavailable(why: str) -> dict:
     """Un parte sin etapas, con la causa. Es informacion: dice que la corrida sigue viva y que
-    las etapas no se pudieron localizar, que no es lo mismo que un pipeline sin etapas."""
-    return {"at": time.time(), "stages": [], "stages_unavailable": why}
+    las etapas no se pudieron localizar, que no es lo mismo que un pipeline sin etapas.
+
+    Lleva `pid` por la MISMA razon que `snapshot`, y no lo llevaba: `_vivo` sirve un parte sin
+    pid porque no quiere inventar que murio, asi que un parte de esta rama no caducaba NUNCA.
+    Medido el 2026-12-02: el trabajo 61859c05-cb2 salia "running" en la ventana durante mas de
+    una hora reescribiendose cada 20 s, mientras el backend lo tenia COMPLETED y no habia ni un
+    pipeline activo. El `finally` que borra el parte no corre con os._exit, SIGKILL ni un cuelgue,
+    y esta rama era la que no tenia la otra red."""
+    return {"at": time.time(), "pid": os.getpid(), "stages": [], "stages_unavailable": why}
 
 
 def _load(f: Path) -> dict:

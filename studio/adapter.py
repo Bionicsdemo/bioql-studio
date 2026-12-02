@@ -608,7 +608,17 @@ class Adapter:
                        # se le va a hacer: que se gasto. `wanted_hardware` es lo que PEDIAN los argumentos; lo que
                        # de verdad corrio lo dice `provenance`, y los dos juntos es como se ve una discrepancia.
                        "kind": e and e["kind"], "wanted_hardware": wants_hardware(args) or None,
-                       "state": state, "detail": (detail or "")[:300], "http": http,
+                       # 2000, no 300. El tope existe por la CADENA: `ledger._last_hash` lee
+                       # solo los ultimos 64 KB del fichero para encontrar el hash previo, asi
+                       # que una linea enorme la rompe para todas las de despues. Pero 300 tiraba
+                       # justo la causa. Medido el 2026-12-02 con un fallo de Protenix:
+                       # `protenix_modal.py` captura el stderr del CLI y adjunta sus ultimos 2000
+                       # caracteres -- con un comentario que dice que se anadio para no depurar a
+                       # ciegas --, nunca se imprime (asi que no esta en los logs de Modal), y aqui
+                       # se cortaba en "batch_inference.py:499] INFO runner." La unica copia de la
+                       # causa se perdia en el ultimo paso. 2000 caracteres son ~3 KB por linea:
+                       # caben veinte veces en la ventana de 64 KB, asi que la cadena sigue a salvo.
+                       "state": state, "detail": (detail or "")[:2000], "http": http,
                        "result_sha256": ledger.digest(res.value) if res is not None and res.resolved else None,
                        "provenance": res.meta.get("provenance") if res is not None else None,
                        # The verdict and its findings belong ON the line. Computing them and not writing them meant
