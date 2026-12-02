@@ -63,7 +63,7 @@ import re
 from typing import Any
 
 from . import (cards_admet, cards_candidates, cards_cellgemma, cards_clinica,
-               cards_gaps, cards_informe, cards_viz)
+               cards_gaps, cards_informe, cards_mrna, cards_viz)
 
 KINDS = ("molecule", "admet", "docking", "structure", "screening", "pipeline", "job", "catalogue", "table", "text")
 BLOCK_TYPES = ("headline", "facts", "table", "molecule2d", "molecule3d", "chart_image", "status", "gates",
@@ -1884,6 +1884,13 @@ def card(payload: Any, tool: str | None = None, meta: dict | None = None) -> dic
         # generico, que convertia el aviso de ruido y la abstencion del guardia en
         # parrafos anonimos entre otros siete.
         blocks += cards_cellgemma.cellgemma_blocks(payload, consumed)
+        # ARNm: antes del recorrido generico por la misma razon, y con una medida.
+        # El 2026-12-02 la sesion real ps-350bfacd4b8a salia en 251 bloques: 131
+        # `series` y 70 `text` sin titulo, con las SEIS figuras tituladas "image" y
+        # "base64" y los dos bloques 3D enterrados entre ellos. El usuario concluyo
+        # que no se habia generado ninguna visualizacion. Tambien reclama las ramas
+        # gordas (`provenance_manifest` pesaba 1,67 MB) para que no se vuelquen.
+        blocks += cards_mrna.mrna_blocks(payload, consumed)
         # Antes de `cards_gaps`: si no, reclama `per_molecule_outcome_model` y
         # `trial_design_optimization` como huecos genericos y salen DOS veces, una con
         # su nombre y otra con la clave cruda.
