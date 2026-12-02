@@ -109,8 +109,12 @@ def _holders(payload: Any) -> list[tuple[str, dict]]:
         tiene_genes = isinstance(cg, dict) and (
             isinstance(cg.get("genes_up"), list) or isinstance(cg.get("genes_down"), list)
         )
+        # Tolerante con el nombre: el backend emitia `guard` por la rama de
+        # abstencion y `expression_guard` por la de exito. Ya se unifico alli,
+        # pero un consumidor que se rompe por un renombrado es fragil, y este
+        # no puede permitirselo: la rama que importa es justo la abstencion.
         se_abstuvo = bool(node.get("why_it_was_not_asked")) and isinstance(
-            node.get("expression_guard"), dict
+            node.get("expression_guard") or node.get("guard"), dict
         )
         fenocopia = isinstance(node.get("is_a_phenocopy_not_the_peptide"), dict)
         if tiene_genes or se_abstuvo or fenocopia:
@@ -134,7 +138,8 @@ def cellgemma_blocks(payload: Any, consumed: set[str]) -> list[dict]:
 
         cg = h.get("cellgemma") if isinstance(h.get("cellgemma"), dict) else h.get("cell_response")
         cg = cg if isinstance(cg, dict) else {}
-        guardia = h.get("expression_guard") if isinstance(h.get("expression_guard"), dict) else {}
+        _g = h.get("expression_guard") or h.get("guard")
+        guardia = _g if isinstance(_g, dict) else {}
         por_que_no = h.get("why_it_was_not_asked")
         feno = h.get("is_a_phenocopy_not_the_peptide")
         feno = feno if isinstance(feno, dict) else {}
@@ -165,7 +170,7 @@ def cellgemma_blocks(payload: Any, consumed: set[str]) -> list[dict]:
                 "tone": "warn",
                 "where": donde,
             })
-            marca("why_it_was_not_asked", "what_to_do", "expression_guard")
+            marca("why_it_was_not_asked", "what_to_do", "expression_guard", "guard")
             for k in ("mean_expression", "threshold", "cell_line", "dataset"):
                 consumed.add(f"{pre}expression_guard.{k}")
 
