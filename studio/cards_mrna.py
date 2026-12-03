@@ -391,6 +391,98 @@ def mrna_blocks(payload: Any, consumed: set[str]) -> list[dict]:
               "active_space_3d.source", "active_space_3d.n_atoms",
               "active_space_3d.format", "active_space_3d.available")
 
+    # ── La INTERFAZ, agrupada y con su nulo al lado ───────────────────────
+    #
+    # Estos campos ya llegaban a la tarjeta por el recorrido generico, pero
+    # caian SUELTOS en un bloque sin etiqueta, y un ipTM suelto es justo lo que
+    # el backend dejo de publicar. Medido 2026-12-03 sobre 12 complejos del PDB
+    # posteriores al corte de entrenamiento de Boltz-2: un peptido BARAJADO
+    # sobre un receptor real saca ipTM 0,90 y un binder real 0,935, asi que un
+    # "0,75" por si solo esta POR DEBAJO de lo que saca el ruido. El numero no
+    # significa nada sin el nulo contra el que se lee, asi que aqui van juntos
+    # o no van.
+    #
+    # El pLDDT se etiqueta como NO metrica de interfaz porque un barajado
+    # puntua MAS alto que el real en pLDDT (medido: 0,877 contra 0,851): es la
+    # calidad del plegado de una cadena, no del contacto.
+    _b2 = _dict(_dict(_dict(d.get("stages")).get("3_activation_classification")).get("boltz2"))
+    if _b2:
+        _pre = "stages.3_activation_classification.boltz2."
+        _if = _dict(_b2.get("interface"))
+        _nu = _dict(_if.get("null"))
+        _ag = _dict(_b2.get("agreement"))
+        _po = _dict(_ag.get("pose"))
+        _en = _dict(_b2.get("energy"))
+        fi: list[dict] = []
+        if _if.get("verdict"):
+            fi.append({"field": "Veredicto de interfaz",
+                       "value": str(_if["verdict"]).replace("_", " ")})
+        if _if.get("mean") is not None:
+            _sd = f" ± {_f(_if.get('sd'))}" if _if.get("sd") is not None else ""
+            fi.append({"field": f"{_if.get('metric') or 'ipTM'} medio "
+                                f"(n={_n(_if.get('n_replicates'))})",
+                       "value": f"{_f(_if['mean'])}{_sd}"})
+        if _if.get("mean") is not None:
+            # El nulo va SIEMPRE que haya un valor, incluso vacio: "sin
+            # controles" es la informacion que decide si el numero vale.
+            if _nu.get("mean_iptm") is not None:
+                _nsd = f" ± {_f(_nu.get('sd_iptm'))}" if _nu.get("sd_iptm") is not None else ""
+                fi.append({"field": f"Nulo barajado (n={_n(_nu.get('n'))})",
+                           "value": f"{_f(_nu['mean_iptm'])}{_nsd}"})
+            else:
+                fi.append({"field": "Nulo barajado",
+                           "value": "sin controles -- el valor de arriba no es evidencia"})
+        if _nu.get("n_controls_at_or_above_real") is not None:
+            fi.append({"field": "Controles que igualan o superan al real",
+                       "value": _n(_nu["n_controls_at_or_above_real"])})
+        if _nu.get("p_empirical") is not None:
+            fi.append({"field": "p (permutacion)", "value": _f(_nu["p_empirical"])})
+        if _po.get("peptide_rmsd_angstrom") is not None:
+            # Lo UNICO comparable entre dos modelos: sus ipTM son cantidades
+            # distintas con el mismo nombre (0,755 en Boltz-2 contra 0,129 en
+            # Chai-1 sobre el MISMO complejo), una distancia no.
+            fi.append({"field": "RMSD de pose entre modelos",
+                       "value": f"{_f(_po['peptide_rmsd_angstrom'])} A"
+                                f"{' (mismo sitio)' if _po.get('same_site') else ''}"})
+        elif _po and _po.get("comparable") is False and _po.get("why"):
+            fi.append({"field": "RMSD de pose entre modelos",
+                       "value": f"no comparable: {_corta(_po['why'], 90)}"})
+        if _en.get("dg_bind") is not None:
+            fi.append({"field": "ΔG sobre la pose (MM-GBSA)",
+                       "value": f"{_f(_en['dg_bind'])} {_en.get('units') or 'kcal/mol'}"})
+        elif _en and _en.get("why"):
+            fi.append({"field": "ΔG sobre la pose",
+                       "value": f"no calculado: {_corta(_en['why'], 90)}"})
+        _fq = _dict(_b2.get("fold_quality_plddt"))
+        if _fq.get("value") is not None:
+            fi.append({"field": "pLDDT (NO es metrica de interfaz)",
+                       "value": _f(_fq["value"])})
+        if _ag.get("verdicts_agree") is not None:
+            fi.append({"field": "Acuerdo Boltz-2 / Chai-1",
+                       "value": ("coinciden" if _ag.get("agree")
+                                 else "misma etiqueta, magnitudes dispares"
+                                 if _ag.get("verdicts_agree") else "discrepan")})
+        if _b2.get("status") == "error" and _b2.get("reason"):
+            fi.append({"field": "No se pudo medir", "value": _corta(_b2["reason"], 140)})
+        if fi:
+            fuera.append({"type": "facts",
+                          "label": "Interfaz peptido:receptor (Boltz-2, con su nulo)",
+                          "rows": fi, "path": "__informe__interfaz"})
+            # Se marcan las claves que esta seccion YA cuenta, para que no
+            # salgan ADEMAS en el bloque generico sin etiqueta. No se marca
+            # `boltz2` entero: dentro queda la estructura, que la pinta el 3D.
+            for _r in ("interface.verdict", "interface.metric", "interface.mean",
+                       "interface.sd", "interface.n_replicates", "interface.read_as",
+                       "interface.absolute_value_is_not_a_binding_score",
+                       "interface.replicates", "interface.delta_vs_null_mean",
+                       "interface.null", "agreement.verdicts_agree", "agreement.agree",
+                       "agreement.pose", "agreement.reading", "agreement.iptm_gap",
+                       "agreement.magnitudes_agree", "agreement.boltz2_iptm_real",
+                       "agreement.chai1_iptm_real", "agreement.max_gap",
+                       "agreement.boltz2_verdict", "agreement.chai1_verdict",
+                       "energy", "fold_quality_plddt", "verdict", "status", "reason"):
+                marca(_pre + _r)
+
     # ── el informe, que va primero por su `path` ──────────────────────────
     filas: list[dict] = []
     if d.get("pipeline"):
