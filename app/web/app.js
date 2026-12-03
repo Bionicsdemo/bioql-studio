@@ -3027,6 +3027,12 @@ function blockNode(b, host, o) {
       if (b.path) hl.title = b.path;
       host.appendChild(hl);
     } else if (b.type === "facts") {
+      // El TITULO del bloque. Lo llevaba en los datos desde hace tiempo y este
+      // visor no lo dibujaba, asi que tres bloques de campos seguidos salian
+      // como una lista continua sin decir de que habla cada trozo -- y eso es
+      // lo que se lee como "tarjetas sueltas". La tabla ya lo hacia asi
+      // (`blk-h`); esto es lo mismo para los campos.
+      if (b.label) host.appendChild(el("div", "blk-h", b.label));
       const rows = b.rows || [];
       // En el panel abierto, 208 campos son una lista que se BUSCA, no que se recorre. El filtro va sobre su
       // propia caja —para no tocar los demas bloques del panel— y mira tambien la ruta exacta de cada campo,

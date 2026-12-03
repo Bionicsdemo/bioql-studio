@@ -944,7 +944,18 @@ class _Draw:
     def out(self) -> list[dict]:
         out: list[dict] = []
         if self.rows:
-            out.append({"type": "facts", "rows": self.rows})
+            # CON etiqueta. Este es el bloque de lo que ningun detector reclamo,
+            # y salia sin titulo: quien lo lee no sabe de que habla ni de donde
+            # sale, asi que parece un resto pegado al final en vez de parte del
+            # resultado. Cada fila SI lleva su ruta, que es la procedencia; lo
+            # que faltaba era decir que son todas juntas.
+            #
+            # No se esconden: un detector que no conoce una clave es un hueco de
+            # la tarjeta, no una razon para tirar el dato. El usuario lo dijo de
+            # otra manera -- "no me gustan asi sueltos" -- y la respuesta no es
+            # quitarlos, es nombrarlos.
+            out.append({"type": "facts", "label": "Other values in this result",
+                        "rows": self.rows})
         out += self.blocks
         out += self._absences()
         if self.copies:
@@ -1326,7 +1337,20 @@ def _structure_blocks(payload: Any, consumed: set[str]) -> list[dict]:
             carried.append({"role": rol, "format": fmt, "data": text, "path": path, "bytes": len(text)})
         if not carried:
             continue
-        block: dict = {"type": "molecule3d", "parts": carried, "label": rama or por_rama[rama][0][0]}
+        # La etiqueta: el NOMBRE de la cosa si lo trae, y solo si no, su ruta.
+        # Una etiqueta como `rna_3d.elements[0]` es la ruta del dato, no el
+        # nombre del objeto: dice donde estaba guardado, no que es. Con varias
+        # estructuras en la misma tarjeta, ademas, no se distinguen entre si.
+        humano = _at(payload, rama.replace("[", ".").replace("]", "")) if rama else None
+        nombre = ""
+        if isinstance(humano, dict):
+            for k in ("name", "label", "element_name", "region", "title", "id"):
+                v = humano.get(k)
+                if isinstance(v, str) and v.strip():
+                    nombre = v.strip()[:60]
+                    break
+        block: dict = {"type": "molecule3d", "parts": carried,
+                       "label": nombre or rama or por_rama[rama][0][0]}
         # pLDDT, pTM e ipTM son metricas de un PLEGADO. Una tabla de SDF no se pliega, asi que solo se buscan
         # cuando lo que se dibuja incluye una macromolecula (el formato lo dice: pdb o cif).
         macro = any(c["format"] in ("pdb", "cif") for c in carried)

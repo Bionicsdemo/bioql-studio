@@ -114,7 +114,12 @@ ALLOWED = {
            # El numero que contesta la pregunta. Lleva su UNIDAD y su DIRECCION porque un numero grande sin
            # ellas no se puede leer, y la RUTA porque un numero sin procedencia no se puede creer.
            "headline": {"value", "unit", "what", "direction", "context", "path"},
-           "facts": {"rows"}, "table": {"columns", "rows", "label", "path"},
+           # `label` y `path` tambien en `facts`: los emitia `cards_mrna` desde hace
+           # tiempo y el visor los IGNORABA, asi que el titulo no llegaba a la
+           # pantalla y los bloques de campos salian como una lista continua.
+           # Arreglado en `app.js` (dibuja `blk-h`, igual que una tabla), el
+           # contrato lo admite.
+           "facts": {"rows", "label", "path"}, "table": {"columns", "rows", "label", "path"},
            "molecule2d": {"png_base64", "smiles"},
            "molecule3d": {"sdf", "parts", "label", "confidence"}, "radar": {"axes", "source", "max"}, "series": {"x_label", "y_label", "points"}, "text": {"text", "path"},
            "links": {"items"}, # `items`/`more`: pasadas las doce, las ausencias llegan juntas en un bloque con la lista, en vez

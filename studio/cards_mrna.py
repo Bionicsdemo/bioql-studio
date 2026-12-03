@@ -209,7 +209,14 @@ def mrna_blocks(payload: Any, consumed: set[str]) -> list[dict]:
         if te:
             fuera.append({"type": "table", "label": "Etapas de la via",
                           "rows": te, "path": "__informe__etapas"})
-            marca("stages")
+            # Se marcan SOLO las claves de estado que esta tabla ya cuenta, no
+            # `stages` entero: dentro de cada etapa viven los RESULTADOS, y
+            # marcar el contenedor los haria desaparecer de la tarjeta. Resumir
+            # no es tapar.
+            for nombre in list(etapas)[:MAX_ETAPAS]:
+                for k in ("ok", "success", "available", "skipped", "error",
+                          "reason", "honest_note", "note", "stage"):
+                    marca(f"stages.{nombre}.{k}")
 
     # ── El ARN-3D, agrupado y con nombre ──────────────────────────────────
     #
@@ -285,6 +292,43 @@ def mrna_blocks(payload: Any, consumed: set[str]) -> list[dict]:
 
         fuera.append({"type": "facts", "label": "ARN-3D y su confianza (RNAPro + 2 marcadores)",
                       "rows": filas, "path": "__informe__rna3d"})
+
+        # Las FOTOS del plegado, renderizadas con PyMOL y coloreadas por la
+        # confianza por nucleotido. Van aqui, al lado de sus numeros, no en otra
+        # pestaña: la imagen y la cifra que la explica son el mismo resultado.
+        fotos = []
+        sin_foto = []
+        for i, elem in enumerate(plegados):
+            el = _dict(elem)
+            nombre = _corta(el.get("name") or el.get("element_name") or f"elemento {i + 1}", 40)
+            png = el.get("image_png_base64")
+            meta = _dict(el.get("image_meta"))
+            if isinstance(png, str) and png.strip():
+                por = str(meta.get("coloreado_por") or "")
+                fotos.append({
+                    "png_base64": png,
+                    # La etiqueta DICE por que esta coloreada: un arcoiris por
+                    # indice y un gradiente de confianza se parecen, y leer uno
+                    # como el otro convierte "esto es 5'->3'" en "esto es malo".
+                    "label": nombre + (" · color = confianza (0.50 azar → 0.83 experimental)"
+                                       if por == "confianza" else
+                                       " · color = indice 5'→3', NO es confianza"),
+                })
+                marca(f"rna_3d.elements[{i}].image_png_base64",
+                      f"rna_3d.elements[{i}].image_meta")
+            elif meta:
+                sin_foto.append((nombre, _corta(meta.get("why"), 120)))
+                marca(f"rna_3d.elements[{i}].image_meta")
+        if fotos:
+            fuera.append({"type": "gallery", "items": fotos, "count": len(fotos),
+                          "label": "El plegado, coloreado por su confianza",
+                          "path": "__informe__rna3d_fotos"})
+        for nombre, por_que in sin_foto:
+            # Una foto que falta NO invalida la estructura, y se dice cual de las
+            # dos cosas es.
+            fuera.append({"type": "absent", "what": f"imagen de {nombre}",
+                          "why": (por_que or "no se pudo renderizar")
+                                 + " — la estructura 3D sigue abajo y es valida"})
 
         # Un desacuerdo entre los dos marcadores es el caso en el que hay que
         # mirar: va arriba, en la banda de avisos, no enterrado en una fila.
