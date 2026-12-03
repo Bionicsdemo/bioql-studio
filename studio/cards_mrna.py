@@ -44,6 +44,17 @@ from typing import Any
 
 MAX_OMITIDOS = 10
 MAX_FIGURAS = 8
+MAX_ETAPAS = 24
+
+# Por que un elemento no se plego, en una linea. El motivo crudo
+# (`no_structured_signal`) es del codigo; esto es para quien lee el resultado.
+PORQUE_NO_SE_PLEGO = {
+    "no_structured_signal": "sin señal de estructura",
+    "fold_rejected_by_quality": "los 2 marcadores no lo respaldan",
+    "out_of_scope_length": "demasiado largo para un 3D fiable",
+    "invalid_sequence": "la secuencia no era ARN",
+    "invalid_element": "el elemento no tenia forma de elemento",
+}
 
 
 def _f(v: Any) -> str:
@@ -166,6 +177,159 @@ def mrna_blocks(payload: Any, consumed: set[str]) -> list[dict]:
         for i in range(len(omitidas)):
             marca(f"rna_3d.skipped[{i}].error", f"rna_3d.skipped[{i}].element",
                   f"rna_3d.skipped[{i}].reason")
+
+    # ── Las etapas, en una tabla con nombre ───────────────────────────────
+    #
+    # `stages` solo se usaba para ELEGIR el tipo de tarjeta ("pipeline"), nunca
+    # para dibujar: su contenido entero caia al recorrido generico, que lo
+    # vuelca en un bloque `facts` SIN ETIQUETA. En un resultado real son
+    # decenas de filas sin titulo y sin orden -- las tarjetas "sueltas". Aqui
+    # se dibujan como lo que son: que etapa corrio y como acabo.
+    etapas = _dict(d.get("stages"))
+    if etapas:
+        te = []
+        for nombre, cuerpo in list(etapas.items())[:MAX_ETAPAS]:
+            c = _dict(cuerpo)
+            if c.get("error") or c.get("ok") is False or c.get("success") is False:
+                estado = "fallo"
+            elif c.get("ok") or c.get("success") or c.get("available"):
+                estado = "ok"
+            elif c.get("skipped") or c.get("reason"):
+                estado = "omitida"
+            else:
+                estado = "—"
+            te.append({
+                "etapa": _corta(str(nombre).replace("_", " "), 34),
+                "estado": estado,
+                # El motivo cuando lo hay: una etapa que no corrio SIN motivo se
+                # lee como un fallo silencioso.
+                "detalle": _corta(c.get("error") or c.get("reason")
+                                  or c.get("honest_note") or c.get("note"), 80) or "—",
+            })
+        if te:
+            fuera.append({"type": "table", "label": "Etapas de la via",
+                          "rows": te, "path": "__informe__etapas"})
+            marca("stages")
+
+    # ── El ARN-3D, agrupado y con nombre ──────────────────────────────────
+    #
+    # Antes esto salia SUELTO: el detector reclamaba `rna_3d.elements` como
+    # consumido pero no dibujaba nada de dentro, asi que la confianza o
+    # desaparecia o caia al recorrido generico, que la vuelca en un bloque
+    # `facts` SIN ETIQUETA. Un bloque sin etiqueta no es un resultado, es un
+    # resto: no se sabe de que habla ni de donde sale.
+    #
+    # Y la confianza NO es de RNAPro. Su cabezal no esta entrenado y su parte
+    # entero es una funcion de la longitud, asi que la ponen dos marcadores
+    # externos que fallan en sitios distintos y MEDIDOS. Por eso salen los dos
+    # numeros enteros y nunca su media: promediarlos borraria justo lo que cada
+    # uno aporta.
+    plegados = _lista(arn.get("elements"))
+    if plegados:
+        filas = []
+        discrepan = []
+        for i, elem in enumerate(plegados):
+            el = _dict(elem)
+            nombre = _corta(el.get("name") or el.get("element_name") or f"elemento {i + 1}", 40)
+            ec = _dict(el.get("external_confidence"))
+            so = _dict(el.get("second_opinion"))
+            vd = _dict(el.get("confidence_verdict"))
+
+            filas.append({"field": nombre, "value": _n(el.get("n_residues")) + " nt"})
+
+            if ec.get("state") == "RESOLVED" and isinstance(ec.get("pmol"), (int, float)):
+                pnul = [v for v in _lista(ec.get("pnul")) if isinstance(v, (int, float))]
+                bajos = sum(1 for v in pnul if v < 0.5)
+                filas.append({
+                    "field": f"  {nombre} · lDDT estimado",
+                    # Las dos anclas MEDIDAS al lado, siempre: un 0,50 no es
+                    # media confianza, es lo que saca un gas de atomos al azar,
+                    # y 1,0 no lo alcanza ni una estructura experimental.
+                    "value": (f"{_f(ec['pmol'])} (azar 0.50 · experimental 0.83)"
+                              + (f" · {bajos} de {len(pnul)} nt bajo el azar" if pnul else "")),
+                })
+            elif ec:
+                filas.append({
+                    "field": f"  {nombre} · lDDT estimado",
+                    "value": f"{ec.get('state', 'sin medir')} — " + _corta(ec.get("why"), 90),
+                })
+
+            if so.get("state") == "RESOLVED" and isinstance(so.get("energia_por_atomo"), (int, float)):
+                filas.append({
+                    "field": f"  {nombre} · energia de contactos",
+                    "value": f"{_f(so['energia_por_atomo'])} kBT/atomo (nativo -5.86)",
+                })
+            elif so:
+                filas.append({
+                    "field": f"  {nombre} · energia de contactos",
+                    "value": f"{so.get('state', 'sin medir')} — " + _corta(so.get("why"), 90),
+                })
+
+            if vd.get("acuerdo"):
+                filas.append({"field": f"  {nombre} · veredicto",
+                              "value": str(vd["acuerdo"]).replace("_", " ")})
+                if str(vd["acuerdo"]).startswith("discrepan") or vd["acuerdo"] == "basura":
+                    discrepan.append((nombre, _corta(vd.get("que_significa"), 220)))
+
+            marca(f"rna_3d.elements[{i}].name", f"rna_3d.elements[{i}].element_name",
+                  f"rna_3d.elements[{i}].n_residues", f"rna_3d.elements[{i}].pdb",
+                  f"rna_3d.elements[{i}].cif",
+                  f"rna_3d.elements[{i}].pdb_coloreable_por_confianza",
+                  f"rna_3d.elements[{i}].external_confidence",
+                  f"rna_3d.elements[{i}].second_opinion",
+                  f"rna_3d.elements[{i}].confidence_verdict",
+                  f"rna_3d.elements[{i}].structure_signal",
+                  f"rna_3d.elements[{i}].confidence",
+                  f"rna_3d.elements[{i}].ranking_score",
+                  f"rna_3d.elements[{i}].model", f"rna_3d.elements[{i}].engine")
+
+        fuera.append({"type": "facts", "label": "ARN-3D y su confianza (RNAPro + 2 marcadores)",
+                      "rows": filas, "path": "__informe__rna3d"})
+
+        # Un desacuerdo entre los dos marcadores es el caso en el que hay que
+        # mirar: va arriba, en la banda de avisos, no enterrado en una fila.
+        for nombre, por_que in discrepan:
+            fuera.append({"type": "status", "word": "LOS 2 MARCADORES DISCREPAN",
+                          "where": f"{nombre}: {por_que}"})
+
+    # Por que NO se plego algo: las dos puertas. Sin esto, un elemento ausente
+    # se lee como un fallo silencioso en vez de como una decision con su medida.
+    # Con su indice ORIGINAL: `consumed` usa el indice de `_walk` sobre la lista
+    # entera, no el de la lista filtrada. Marcar con el indice equivocado no
+    # marca nada, y lo no marcado reaparece abajo como un bloque sin etiqueta --
+    # que es exactamente el "suelto" que este bloque viene a quitar.
+    # TODO lo que no se plego, en UNA tabla. No solo las dos puertas nuevas: un
+    # elemento descartado por longitud se escapaba igual al bloque sin etiqueta,
+    # y para quien lee el resultado "no esta" es lo mismo venga de donde venga.
+    # Lo que cambia entre motivos es la explicacion, no el sitio donde se cuenta.
+    puertas = [(j, _dict(s)) for j, s in enumerate(_lista(arn.get("skipped"))) if _dict(s)]
+    if puertas:
+        tp = []
+        for j, s in puertas[:MAX_OMITIDOS]:
+            senal = _dict(s.get("structure_signal"))
+            marca(f"rna_3d.skipped[{j}]",
+                  f"rna_3d.skipped[{j}].name", f"rna_3d.skipped[{j}].reason",
+                  f"rna_3d.skipped[{j}].n_residues", f"rna_3d.skipped[{j}].what_to_do",
+                  f"rna_3d.skipped[{j}].honest_note", f"rna_3d.skipped[{j}].structure_signal",
+                  f"rna_3d.skipped[{j}].confidence_verdict",
+                  f"rna_3d.skipped[{j}].external_confidence",
+                  f"rna_3d.skipped[{j}].second_opinion",
+                  f"rna_3d.skipped[{j}].pdb_rejected")
+            z = senal.get("z")
+            tp.append({
+                "elemento": _corta(s.get("name"), 36),
+                "por que": PORQUE_NO_SE_PLEGO.get(
+                    str(s.get("reason") or ""),
+                    _corta(s.get("reason"), 36) or "sin motivo declarado"),
+                "medida": (f"z = {_f(z)} (corte {_f(senal.get('corte_z'))})"
+                           if isinstance(z, (int, float))
+                           else (_n(s.get("n_residues")) + " nt"
+                                 if s.get("n_residues") is not None else "—")),
+                "que hacer": _corta(s.get("what_to_do") or s.get("honest_note")
+                                    or s.get("error"), 70) or "—",
+            })
+        fuera.append({"type": "table", "label": "No se plegaron, y por que",
+                      "rows": tp, "path": "__informe__rna3d_puertas"})
 
     esp = _dict(d.get("active_space_3d"))
     if esp.get("available"):
